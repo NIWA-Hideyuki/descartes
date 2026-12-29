@@ -1,0 +1,6 @@
+
+c = {fun (a, b)  return 345 }
+
+d = c(123, 234)
+
+print d

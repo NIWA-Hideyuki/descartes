@@ -1,0 +1,64 @@
+' Y combinator
+'
+
+Y =
+{fun(f)
+	return {fun(p) 
+		return f(
+			{fun(a) return p(p) (a)}
+		)
+	}
+	({fun(p) 
+		return f( 
+			{fun(a) return p(p) (a)}
+		)
+	})
+}
+
+
+' factorial function
+
+print "Factorial from 1 to 10 is displayed."
+print
+
+fact =
+{fun(f)
+	return {fun(n)
+		if n <= 1 then
+			return 1
+		else
+			return n*f(n-1)
+		end
+	}
+}
+
+for i = 1 to 10
+	print Y(fact)(i)
+next
+
+print "--"
+print "Fibonacci number from 0 to 10 is displayed."
+print
+
+' Fibonacci number
+
+fib =
+{fun(f)
+	return {fun(n)
+		if n = 0 then
+			return 0
+		else if n = 1 then
+			return 1
+		else 
+			return f(n-1)+f(n-2)
+		end
+	}
+}
+
+for i = 0 to 10
+	print Y(fib)(i)
+next
+
+
+
+

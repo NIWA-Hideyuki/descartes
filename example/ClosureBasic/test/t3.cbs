@@ -1,0 +1,6 @@
+
+c = {fun (a, b)  return a*b }
+
+print  c(2, 3)
+
+

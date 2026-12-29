@@ -1,0 +1,73 @@
+; Y-combinator for descartes Lisp/ É…
+
+;; Y-combinator
+
+(define Y 
+  É…fÉ…p (f É…a ((p p) a))
+     É…p (f É…a ((p p) a)))
+
+
+;; factorial
+(define fact 
+  É…fÉ…n 
+        (cond 
+          ((<= n 1) 1) 
+           (T (* n (f (- n 1))))))
+
+((Y fact) 5) 
+
+;; Factorial by É… type 1
+(((É… (f) ((É… (p) (f (É… (a) ((p p) a)))) (É… (p) (f (É… (a) ((p p) a))))))
+  (É… (f) (É… (n) (cond ((<= n 1) 1) (T (* n (f (- n 1))))))))
+  6)
+
+;; Factorial by É… type 2
+((É… (n) (cond ((<= n 1) 1) (T (* n ((É… (n) (cond ((<= n 1) 1) (T (* n ((É… (a)
+(((É… (p) ((É… (f) (É… (n) (cond ((<= n 1) 1) (T (* n (f (- n 1))))))) (p p) a))
+ (É… (p) ((É… (f) (É… (n) (cond ((<= n 1) 1) (T (* n (f (- n 1))))))) (p p) a)))
+ a)) (- n 1)))))) (- n 1))))))
+7)
+
+;; list length
+
+(define length
+  É…fÉ…l
+        (cond 
+          ((equal l ()) 0) 
+          ((atom l) 1)
+          (T (+ (f (cdr l)) 1))))
+
+((Y length) '(a b c)) 
+
+;; length by É… type1
+(((É… (f) (f ((É… (p) (f (É… (a) ((p p) a)))) (É… (p) (f (É… (a) ((p p) a))))) a))
+ (É… (f) (É… (l) (cond ((equal l ()) 0) ((atom l) 1) (T (+ (f (cdr l)) 1))))))
+ '(1 2 3 4 5 6 7))
+
+;; length by É… type2
+((É… (l) (cond ((equal l ()) 0) ((atom l) 1) (T (+ ((É… (l) (cond ((equal l ()) 0) ((atom l) 1) (T (+ ((É… (a) (((É… (p) ((É… (f) (É… (l) (cond ((equal l ()) 0) ((atom l) 1) (T (+ (f (cdr l)) 1))))) (p p) a)) (É… (p) ((É… (f) (É… (l) (cond ((equal l ()) 0) ((atom l) 1) (T (+ (f (cdr l)) 1))))) (p p) a))) a)) (cdr l)) 1)))) (cdr l)) 1))))
+ '(1 2 3 4 5 6 7))
+
+;; Fibonacci number
+
+(define fib
+  É…fÉ…n 
+        (cond 
+          ((= n 0) 0) 
+          ((= n 1) 1) 
+          (T (+ (f (- n 1)) (f (- n 2))))))
+
+
+((Y fib) 3)
+
+;; Fibonacci by É… type1
+(((É… (f) (f ((É… (p) (f (É… (a) ((p p) a)))) (É… (p) (f (É… (a) ((p p) a))))) a))
+  (É… (f) (É… (n) (cond ((= n 0) 0) ((= n 1) 1) (T (+ (f (- n 1)) (f (- n 2))))))))
+  4)
+
+;; Fibonacci by É… type2
+((É… (n) (cond ((= n 0) 0) ((= n 1) 1) (T (+ ((É… (n) (cond ((= n 0) 0) ((= n 1) 1) (T (+ ((É… (a) (((É… (p) ((É… (f) (É… (n) (cond ((= n 0) 0) ((= n 1) 1) (T (+ (f (- n 1)) (f (- n 2))))))) (p p) a)) (É… (p) ((É… (f) (É… (n) (cond ((= n 0) 0) ((= n 1) 1) (T (+ (f (- n 1)) (f (- n 2))))))) (p p) a))) a)) (- n 1)) ((É… (a) (((É… (p) ((É… (f) (É… (n) (cond ((= n 0) 0) ((= n 1) 1) (T (+ (f (- n 1)) (f (- n 2))))))) (p p) a)) (É… (p) ((É… (f) (É… (n) (cond ((= n 0) 0) ((= n 1) 1) (T (+ (f (- n 1)) (f (- n 2))))))) (p p) a))) a)) (- n 2)))))) (- n 1)) ((É… (n) (cond ((= n 0) 0) ((= n 1) 1) (T (+ ((É… (a) (((É… (p) ((É… (f) (É… (n) (cond ((= n 0) 0) ((= n 1) 1) (T (+ (f (- n 1)) (f (- n 2))))))) (p p) a)) (É… (p) ((É… (f) (É… (n) (cond ((= n 0) 0) ((= n 1) 1) (T (+ (f (- n 1)) (f (- n 2))))))) (p p) a))) a)) (- n 1)) ((É… (a) (((É… (p) ((É… (f) (É… (n) (cond ((= n 0) 0) ((= n 1) 1) (T (+ (f (- n 1)) (f (- n 2))))))) (p p) a)) (É… (p) ((É… (f) (É… (n) (cond ((= n 0) 0) ((= n 1) 1) (T (+ (f (- n 1)) (f (- n 2))))))) (p p) a))) a)) (- n 2)))))) (-
+ n 2))))))
+  5)
+
+

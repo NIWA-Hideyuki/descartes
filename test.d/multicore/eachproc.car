@@ -1,0 +1,15 @@
+
+<fib 0 0>;
+<fib 1 1>;
+<fib #result #n>
+	<#n1=#n-1>
+	<#n2=#n-2>
+	<#result = <fib _ #n1>+<fib _ #n2>>;
+
+//?<newproc (#x 16) <for (#i 20) <fib #r #i> ::sys <writenl #i #r>>>;
+
+?<foreach (#i (7 8 12 14 11 10 6)) <fib #r #i> ::sys <writenl #i #r>>;
+?<foreach #r (#i (7 8 12 14 11 10 6)) <fib #r #i> ::sys <writenl #i #r>>;
+?<eachproc (#i (7 8 12 14 11 10 6)) <fib #r #i> ::sys <writenl #i #r>>;
+?<eachproc #r (#i (7 8 12 14 11 10 6)) <fib #r #i> ::sys <writenl #i #r>>;
+

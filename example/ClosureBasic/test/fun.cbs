@@ -1,0 +1,17 @@
+
+b = {fun (a, b) return a+b }
+
+a = b(2, 3)
+
+print a
+
+c = 1 + {fun (a, b) return a+b } (7, 3)
+
+print c
+
+print {fun (f1, b, a) return f1(a,b)}(b, 3, 8)
+
+print {fun (f1, b, a) return f1(a,b)}({fun (a, b) return a-b }, 8, 3)
+
+
+

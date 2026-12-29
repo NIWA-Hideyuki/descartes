@@ -1,0 +1,9 @@
+
+a = {fun(x,y,z) return x+y+z}
+
+print a(1,2,3)
+
+a = {fun(x) return {fun(y) return {fun(z) return x+y+z}}}
+
+print a(1)(2)(3)
+

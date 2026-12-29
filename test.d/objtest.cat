@@ -1,0 +1,260 @@
+#!/usr/local/bin/descartes
+
+// OBJ tests
+
+<test1>
+	<setArray a 10 1>
+	<setArray b 2 3>
+	<setArray c 2 (1 2)>
+	<setArray a 1 2>
+	<a #x 1>
+	<print test1 OK>;
+<test1>
+	<print test1 "*NG*">;
+
+<test2>
+	<delArray a 2 >
+	<delArray a 1 >
+	<c _ (1 2)>
+	::sys <isUnknown <a #x 1>>
+	<print test2 OK>;
+<test2>
+	<print test2 "*NG*">;
+
+
+<test3>
+	<newObj abc>
+	::sys <isObj abc>
+	<print test3 OK>;
+<test3>
+	<print test3 "*NG*">;
+
+<test4>
+	::abc <addMethod <a #x><objName #x>>
+	::abc <a #x>
+	<print test4 OK>;
+<test4>
+	<print test4 "*NG*">;
+
+<test5>
+	::abc <objName #x>
+	::sys <is #x abc>
+	<print test5 OK>;
+<test5>
+	<print test5 "*NG*">;
+
+<test6>
+	::abc <setVar va 1>
+	::abc <va #x>
+	::sys <is #x 1>
+	<print test6 OK>;
+<test6>
+	<print test6 "*NG*">;
+
+<test7>
+	::abc <setVar vb 2>
+	::abc <vb #x>
+	::sys <is #x 2>
+	<print test7 OK>;
+<test7>
+	<print test7 "*NG*">;
+
+<test8>
+	::abc <delVar va>
+	::sys <isUnknown ::abc<va #x>>
+	<print test8 OK>;
+<test8>
+	<print test8 "*NG*">;
+
+<test9>
+	::abc <setArray ara 1 2>
+	::abc <setArray ara 10 100>
+	::abc <setArray arb 2 3>
+	::abc <ara #x 100>
+	::sys <is #x 10>
+	<print test9 OK>;
+<test9>
+	<print test9 "*NG*">;
+
+<test10>
+	::abc <setArray arc 2 (1 2)>
+	::abc <delArray ara 1>
+	::abc <arc #x (1 2)> 
+	::sys <is #x 2>
+	<print test10 OK>;
+<test10>
+	<print test10 "*NG*">;
+
+<test11>
+	<newObj obj1>
+	::obj1 <setVar num 123>
+	::obj1 <num #x>
+	::sys <is #x 123>
+	<print test11 OK>;
+<test11>
+	<print test11 "*NG*">;
+
+<test12>
+	<newObj obj2>
+	::obj2 <setArray ary 1 0>
+	::obj2 <setArray ary 2 1>
+	::obj2 <ary #x 1>
+	::sys <is #x 2>
+	<print test12 OK>;
+<test12>
+	<print test12 "*NG*">;
+
+<test13>
+	<newObj obj3>
+	::obj3 <setVar num 1>
+	::obj3 <num #x>
+	<print test13 OK>;
+<test13>
+	<print test13 "*NG*">;
+
+<test14>
+	::obj2 <setVar num 100>
+	::obj2 <num #x>
+	::sys <is #x 100>
+	<print test14 OK>;
+<test14>
+	<print test14 "*NG*">;
+
+<test15>
+	::obj1 <setArray def 0 1>
+	::obj1 <setArray def 1 10>
+	::obj1 <setArray def 2 100>
+	::obj1 <delVar def>
+	::sys <isUnknown <def #x>>
+	<print test15 OK>;
+<test15>
+	<print test15 "*NG*">;
+
+
+
+::<objs1>;
+
+<test16>
+	::objs1 <setArray arc 2 (1 2)>
+	::objs1 <delArray ara 1>
+	::objs1 <arc #x (1 2)> 
+	::sys <is #x 2>
+	<print test16 OK>;
+<test16>
+	<print test16 "*NG*">;
+
+<test17>
+	<newObj obj1>
+	::objs1 <setVar num 123>
+	::objs1 <num #x>
+	::sys <is #x 123>
+	<print test17 OK>;
+<test17>
+	<print test17 "*NG*">;
+
+<test18>
+	<newObj obj2>
+	::objs1 <setArray ary 1 0>
+	::objs1 <setArray ary 2 1>
+	::objs1 <ary #x 1>
+	::sys <is #x 2>
+	<print test18 OK>;
+<test18>
+	<print test18 "*NG*">;
+
+<test19>
+	<newObj obj3>
+	::objs1 <setVar num 1>
+	::objs1 <num #x>
+	<print test19 OK>;
+<test19>
+	<print test19 "*NG*">;
+
+<test20>
+	::objs1 <setVar num 100>
+	::objs1 <num #x>
+	::sys <is #x 100>
+	<print test20 OK>;
+<test20>
+	<print test20 "*NG*">;
+
+<test21>
+	::objs1 <setArray def 0 1>
+	::objs1 <setArray def 1 10>
+	::objs1 <setArray def 2 100>
+	::objs1 <delVar def>
+	::sys <isUnknown <def #x>>
+	<print test21 OK>;
+<test21>
+	<print test21 "*NG*">;
+
+::<objs2
+	inherit objs1;
+>;
+
+::<objs3
+	inherit objs1;
+	inherit objs2;
+>;
+
+<test22>
+	::objs3 <super #x>
+	::sys <is #x (objs1 objs2)>
+	<print test22 OK>;
+<test22>
+	<print test22 "*NG*">;
+
+<test23>
+	::objs3 <self #x>
+	::sys <is #x objs3>
+	<print test23 OK>;
+<test23>
+	<print test23 "*NG*">;
+
+<test24>
+	<newObj cobj1>
+	::cobj1 <addMethod <abc>>
+	::cobj1 <abc>
+	<cloneObj cobj2 cobj1>
+	::cobj2 <abc>
+	<print test24 OK>;
+<test24>
+	<print test24 "*NG*">;
+
+<test25>
+	<newObj ocobj1>
+	::ocobj1 <addMethod <abc>>
+	::ocobj1 <abc>
+	::ocobj1 <cloneObj cobj2>
+	::cobj2 <abc>
+	<print test25 OK>;
+<test25>
+	<print test25 "*NG*">;
+
+?<test1>
+ <test2>
+ <test3>
+ <test4>
+ <test5>
+ <test6>
+ <test7>
+ <test8>
+ <test9>
+ <test10>
+ <test11>
+ <test12>
+ <test13>
+ <test14>
+ <test15>
+ <test16>
+ <test17>
+ <test18>
+ <test19>
+ <test20>
+ <test21>
+ <test22>
+ <test23>
+ <test24>
+ <test25>
+;
+

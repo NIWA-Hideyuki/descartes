@@ -1,0 +1,12 @@
+# Subversion metadata
+.svn/
+
+# Build artifacts
+*.o
+.deps/
+descartes
+nwcc
+autom4te.cache/
+
+# Archives
+*.tar.gz

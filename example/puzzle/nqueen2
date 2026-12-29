@@ -1,0 +1,45 @@
+
+<qprint #N>
+	<for (#i #N)
+		<for (#j #N)
+			(<q #j #i> <printf "Q "> | <printf "_ ">)
+		>
+		<print>
+	>
+	<print>
+	;
+
+<check #x #y #i>
+	<compare #i < 0>
+	;
+
+<check #x #y #i>
+	<q #j #i>
+	<compare #j != #x>
+	<compare #i-#j != #y-#x>
+	<compare #i+#j != #y+#x>
+	<#i1 = #i-1>
+	<check #x #y #i1>
+	;
+
+
+<nqueen #y #N>
+	<compare #y >= #N>
+	<qprint #N>
+	<print>
+	;
+
+<nqueen #y #N>
+	<#y1 = #y + 1>
+	<#ym1 = #y - 1>
+	<for (#x #N)
+		[
+		  <check #x #y #ym1>
+		  <setArray q #x #y>
+		  <nqueen #y1 #N>
+		]
+	>
+	;
+
+? <nqueen 0 8>;
+

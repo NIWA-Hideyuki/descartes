@@ -1,0 +1,63 @@
+
+pr  = 0
+inc = 0
+del = 0
+set = 0
+
+counter = { fun() 
+	c = 0
+
+	pr = {fun () print c:return c}
+
+	inc = {fun () c = c + 1: call pr(): return c}
+
+	del = {fun () 
+		c = c - 1
+		call pr()
+		return c
+	}
+
+	set = {fun(n)
+		c = n
+		call pr()
+		return c
+	}
+
+	return 0
+}
+
+
+print "call counter()"
+call counter()
+
+print "call pr()"
+call pr()
+
+print "call inc()"
+call inc()
+
+print "call inc()"
+call inc()
+
+print "call inc()"
+call inc()
+
+print "call del()"
+call del()
+
+	
+print "call counter()"
+call counter()
+
+print "call pr()"
+call pr()
+
+print "call inc()"
+call inc()
+
+print "call set(7)"
+call set(7)
+
+print "call inc()"
+call inc()
+

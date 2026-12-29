@@ -1,0 +1,5 @@
+
+a = 123
+bc = 456 + 789
+c = a+bc
+print a,bc,c

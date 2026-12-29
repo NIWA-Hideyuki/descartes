@@ -1,0 +1,7 @@
+
+a = {fun(n) print "gosub test ", n:return 0}
+gosub a(1)
+
+gosub {fun(n) print "gosub test ", n:return 0} (2)
+
+

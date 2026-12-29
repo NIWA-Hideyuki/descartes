@@ -1,0 +1,13 @@
+
+<fib 0 0>;
+<fib 1 1>;
+<fib #result #n>
+	<#n1=#n-1>
+	<#n2=#n-2>
+	<#result = <fib _ #n1>+<fib _ #n2>>;
+
+//?<newproc (#x 16) <for (#i 20) <fib #r #i> ::sys <writenl #i #r>>>;
+
+?<firsteachproc (#i (18 20 3 7 8 12 14 16)) <fib #r #i> ::sys <writenl #i #r>>;
+?<firsteachproc #r (#i (18 20 3 7 8 12 14 16)) <fib #r #i> ::sys <writenl #i #r>>;
+//?<firsteachproc (#i (3 2 1 4 5 6 7)) <fib #r #i> ::sys <writenl #i #r>>;

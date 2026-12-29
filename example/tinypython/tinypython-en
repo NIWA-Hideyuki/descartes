@@ -1,0 +1,183 @@
+
+<compile>
+	::sys<args #x>
+	::sys<nth #inputfile #x 1>
+	::sys<suffix #outputfile #inputfile c>
+	<print inputfile #inputfile>
+	<print outputfile #outputfile>
+	::sys<openw #outputfile
+		::sys<openr #inputfile <TinyPython>>>
+	;
+
+
+<TinyPython>				<print "#include <stdio.h>">
+					<print "int main() {">
+					<print "int a,b,c,d,e,f,g,h,i,j,k,l,m;">
+					<print "int n,o,p,q,r,s,t,u,v,w,x,y,z;">
+					<setVar exline 1>
+		{
+					<SKIPSPACE>
+		  			<INDENT 0>
+		  <program> 
+		}
+					<SKIPSPACE>
+					<x <errormsg "indent error">>
+		  			<INDENT 0>
+		<EOF>			<print "exit(0);">
+					<print "}">
+		;
+
+<program>
+		  <ControlStatement>
+		| 
+		  <ProgramStatement>
+		;
+
+<ProgramStatement>
+		[<sentence> { ";" <sentence>}] [<Comment>] <CR>;
+
+<Block>
+		":"			<INDENT #n0>
+					<SKIPSPACE>
+					<INDENT #n>
+					<print "{">
+		{
+					<SKIPSPACE>
+					<INDENT #n>
+		  <program>
+		}
+					<SKIPSPACE>
+					<INDENT #n0>
+					<x <errormsg "indent error">>
+					<print "}">
+		;
+
+<ControlStatement>	( <If> | <While> | <For> )
+					<setVar exline 
+						<_ = ::sys <line #l>+1>>;
+
+<sentence>	( <Print> | <Assignment>)
+					<setVar exline 
+						<_ = ::sys <line #l>+1>>;
+
+
+<If>          "if"	 		<x <errormsg "'if' error">>
+					<printf "if (">
+		<Conditional>		<printf ") ">
+		<Block> 
+		[ 
+			"else"   	<x <errormsg "'else' error">>
+			 		<printf "else " <\_n>>
+			<Block> 
+		] 
+		;
+
+<While>       "while"  		<x <errormsg "while error">>
+			 		<printf "while (">
+		<Conditional> 		<printf ") " <\_n>>
+		<Block> 
+		;
+
+<For>       "for"
+				 	<x <errormsg "'for' error">>
+		<VARIABLE #i>
+		"in" "range" "("
+		       (<NUM #n> | <VARIABLE #n>)
+		")"
+			 		<printf "{"  <\_n>>
+					<printf "int " #i ";" <\_n>> 
+					<printf "for (" #i "=0; " #i " < ">
+					<printf #n>
+					<printf "; " #i "++) " <\_n>>
+		<Block> 
+					<printf "}" <\_n>>
+		;
+
+<Print>
+	       "print"	  	 	<x <errormsg "'print' error">>
+		<Displayitem> 
+			{","  		<printf 'printf(" ");' <\_n>>
+			  <Displayitem>}
+					<printf 'printf("\n");' <\_n>>
+		;
+
+<Displayitem>				<printf 'printf('>
+		(
+		   <STRINGS #s>		<printf '"%s","' #s '"'>
+		 | 
+					<printf '"%d", '>
+		   <Expression>
+		)
+					<printf ');' <\_n>>
+		;
+
+<Assignment>
+	        <VARIABLE #v>
+	 	 	 		<x <errormsg "Assignment error">>
+		"="
+					<printf #v>
+					<printf " = ">
+		<Expression>			<printf ";" <\_n>>
+		;
+
+<Expression>          <expradd>;
+
+<expradd>       <exprmul> 
+		{ "+" 			<printf "+">
+			<exprmul> 
+		| "-" 			<printf "-">
+			<exprmul> 
+		}
+		;
+
+<exprmul>       <exprID> 
+		{ "*" 			<printf "*">
+			<exprID> 
+		| "/" 			<printf "/">
+			<exprID> 
+		}
+		;
+
+<exprID>        "+" <exprterm> 
+		| "-" 			<printf "-">
+			<exprterm> 
+		| <exprterm>
+		;
+
+<exprterm>      "(" 			<printf "(">
+			<Expression> 
+		")" 			<printf ")">
+		| <NUM> 		<GETTOKEN #n>
+					<printf #n>
+		| <VARIABLE #v>		<printf #v>
+		;
+
+<Conditional> 		  	 	<x <errormsg "Conditional error">>
+		<Expression> 
+		(">=" | ">" | "==" | "!=" | "<=" | "<") 
+					<GETTOKEN #op>
+					<printf #op>
+		<Expression>
+		;
+
+<VARIABLE #x> 
+		<SKIPSPACE>
+		<RANGE #x a z>
+		;
+
+<Comment>	"#" <SKIPCR>
+		;
+
+<errormsg #x>
+		::sys <line #n>
+		<warn "error : " #n ":" #x>
+		<exit>
+		;
+<errormsg #n #x>
+		<warn "error : " #n ":" #x>
+		<exit>
+		;
+
+
+?<compile>;
+

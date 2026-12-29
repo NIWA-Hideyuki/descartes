@@ -1,0 +1,6 @@
+
+print i
+i=123
+print i
+print "abc", 1+2
+

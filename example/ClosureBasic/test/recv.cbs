@@ -1,0 +1,17 @@
+
+recv = {fun (n)
+	print "call", n
+
+	n = n - 1
+	print "n=n-1", n
+	if n <= 0 then
+		print "return", n
+		return n
+	else
+		n1 = recv(n)
+		print "return", n, n1
+		return n
+	end
+}
+
+n = recv(6)
