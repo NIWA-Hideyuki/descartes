@@ -603,6 +603,8 @@ goal (void)
       ThrowFlag = 0;
 
 
+      PopContext (cx);
+
       delete cx;
 
       ErrGoal = Nil;

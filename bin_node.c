@@ -26,6 +26,7 @@
 #include <errno.h>
 
 #include <string>
+#include <vector>
 #include <complex>
 
 #include "syserr.h"
@@ -489,41 +490,268 @@ void Atom::printatom(FILE* fd, char* s)
 
 
 // List functions
-#ifdef __CYGWIN__
-inline Node* List::Val()
+Node* List::Val()
 {
-	Node* nd = Nil->Cons(Nil);
-	Node* ndp = nd;
-	Node* nl = this;
-	Node* newndp = Nil;
+	struct Frame {
+		Node* car;
+		Node* cdr;
+		Node* carval;
+		int state;
+	};
+	std::vector<Frame> st;
+	Node* last = NULL;
 
-	while (nl->Cdr()->kind() == LIST) {
-		newndp = Nil->Cons(Nil);
-		((List*)ndp)->Set(nl->Car()->Val(), newndp);
-		ndp = newndp;
-		nl = nl->Cdr();
+	st.push_back({Car(), Cdr(), NULL, 0});
+	while (!st.empty()) {
+		Frame& f = st.back();
+
+		if (f.state == 0) {
+			f.state = 1;
+			if (f.car->kind() == LIST) {
+				List* l = (List*)f.car;
+				st.push_back({l->Car(), l->Cdr(), NULL, 0});
+			} else {
+				f.carval = f.car->Val();
+			}
+			continue;
+		}
+
+		if (f.state == 1) {
+			if (f.car->kind() == LIST) {
+				f.carval = last;
+			}
+			f.state = 2;
+			if (f.cdr->kind() == LIST) {
+				List* l = (List*)f.cdr;
+				st.push_back({l->Car(), l->Cdr(), NULL, 0});
+			} else {
+				last = f.carval->Cons(f.cdr->Val());
+				st.pop_back();
+			}
+			continue;
+		}
+
+		last = f.carval->Cons(last);
+		st.pop_back();
 	}
 
-	((List*)ndp)->Set(nl->Car()->Val(), nl->Cdr()->Val());
-	return nd;
-
-	return Car()->Val()->Cons(Cdr()->Val());
+	return last;
 }
-#endif
+
+Node* List::Dup()
+{
+	if (dupp != NULL) return dupp;
+
+	struct Frame {
+		List* src;
+		Node* carval;
+		int state;
+	};
+	std::vector<Frame> st;
+	Node* last = NULL;
+
+	st.push_back({this, NULL, 0});
+	while (!st.empty()) {
+		Frame& f = st.back();
+
+		if (f.state == 0) {
+			f.state = 1;
+			Node* car = f.src->Car();
+			if (car->kind() == LIST) {
+				if (car->dupp != NULL) {
+					f.carval = car->dupp;
+					f.state = 2;
+				} else {
+					st.push_back({(List*)car, NULL, 0});
+				}
+			} else {
+				f.carval = car->Dup();
+				f.state = 2;
+			}
+			continue;
+		}
+
+		if (f.state == 1) {
+			f.carval = last;
+			f.state = 2;
+			continue;
+		}
+
+		if (f.state == 2) {
+			Node* cdr = f.src->Cdr();
+			if (cdr->kind() == LIST) {
+				if (cdr->dupp != NULL) {
+					Node* r = f.carval->Cons(cdr->dupp);
+					f.src->dupp = r;
+					last = r;
+					st.pop_back();
+				} else {
+					f.state = 3;
+					st.push_back({(List*)cdr, NULL, 0});
+				}
+			} else {
+				Node* r = f.carval->Cons(cdr->Dup());
+				f.src->dupp = r;
+				last = r;
+				st.pop_back();
+			}
+			continue;
+		}
+
+		Node* r = f.carval->Cons(last);
+		f.src->dupp = r;
+		last = r;
+		st.pop_back();
+	}
+
+	return this->dupp;
+}
+
+void List::DuppClr()
+{
+	std::vector<Node*> st;
+	st.push_back(this);
+	while (!st.empty()) {
+		Node* n = st.back();
+		st.pop_back();
+		n->dupp = NULL;
+		if (n->kind() == LIST) {
+			List* l = (List*)n;
+			st.push_back(l->Car());
+			st.push_back(l->Cdr());
+		} else {
+			n->DuppClr();
+		}
+	}
+}
+
+void List::gcmark()
+{
+	std::vector<Node*> st;
+	st.push_back(this);
+	while (!st.empty()) {
+		Node* n = st.back();
+		st.pop_back();
+		if (n->kind() == LIST) {
+			n->ref++;
+			List* l = (List*)n;
+			st.push_back(l->Car());
+			st.push_back(l->Cdr());
+		} else {
+			n->gcmark();
+		}
+	}
+}
+
+static void PrintListIter(List* root, FILE* fd, bool cdrMode)
+{
+	struct Action {
+		int type;	// 0: printsub, 1: printcdrsub, 2: literal
+		Node* node;
+		char ch;
+	};
+	std::vector<Action> st;
+
+	st.push_back({cdrMode ? 1 : 0, (Node*)root, 0});
+	while (!st.empty()) {
+		Action a = st.back();
+		st.pop_back();
+
+		if (a.type == 2) {
+			fputc(a.ch, fd);
+			continue;
+		}
+		if (a.type == 0) {
+			if (a.node->kind() == LIST) {
+				List* l = (List*)a.node;
+				if (l->prcount >= PRCOUNTLIMIT) {
+					fprintf(fd, "( ...)");
+					continue;
+				}
+				if (l->prcount < PrCount) {
+					l->prcount = PrCount;
+				} else {
+					l->prcount++;
+				}
+				st.push_back({2, NULL, ')'});
+				st.push_back({1, l->Cdr(), 0});
+				st.push_back({0, l->Car(), 0});
+				st.push_back({2, NULL, '('});
+			} else {
+				a.node->printsub(fd);
+			}
+			continue;
+		}
+
+		// a.type == 1: printcdrsub
+		if (a.node->kind() == LIST) {
+			List* l = (List*)a.node;
+			if (l->prcount >= PRCOUNTLIMIT) {
+				fprintf(fd, " ...");
+				continue;
+			}
+			if (l->prcount < PrCount) {
+				l->prcount = PrCount;
+			} else {
+				l->prcount++;
+			}
+			st.push_back({1, l->Cdr(), 0});
+			st.push_back({0, l->Car(), 0});
+			st.push_back({2, NULL, ' '});
+		} else {
+			a.node->printcdrsub(fd);
+		}
+	}
+}
+
+void List::printsub(FILE* fd)
+{
+	PrintListIter(this, fd, false);
+}
+
+void List::printcdrsub(FILE* fd)
+{
+	PrintListIter(this, fd, true);
+}
 
 int List::Eq(Node* nd)
 {
-	nd = nd->Val();
-	if (nd->kind() != LIST) {
-		return 0;
+	struct Task {
+		Node* r;
+		Node* a;
+	};
+	std::vector<Task> st;
+
+	st.push_back({this, nd});
+	while (!st.empty()) {
+		Task t = st.back();
+		st.pop_back();
+		Node* r = t.r;
+		Node* a = t.a;
+
+		if (r->kind() == ATOM) {
+			if (!r->Eq(a)) {
+				return 0;
+			}
+			continue;
+		}
+		if (r->kind() == LIST) {
+			if ((a->kind() == VAR) || (a->kind() == UNDEF) ||
+			    (a->kind() == PRED)) {
+				a = a->Val();
+			}
+			if (a->kind() != LIST) {
+				return 0;
+			}
+			st.push_back({a->Cdr(), r->Cdr()});
+			st.push_back({a->Car(), r->Car()});
+			continue;
+		}
+		if (!r->Eq(a)) {
+			return 0;
+		}
 	}
-	if ((nd->Car()->Eq(car)) 
-	   && (nd->Cdr()->Eq(cdr))) {
-		return 1;
-	} else {
-		return 0;
-	}
-		
+	return 1;
 }
 
 // insert nd after List

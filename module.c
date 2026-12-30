@@ -24,6 +24,7 @@
 #include <errno.h>  
 
 #include <string> 
+#include <vector>
 #include <complex>
 
 #include "syserr.h"
@@ -47,38 +48,44 @@ void PPmodule(Node* module, FILE* fd);
 void PPmodule(int tabs, Node* module, FILE* fd);
 
 
-inline int ModuleCompare(Node* l1, Node* l2)
+int ModuleCompare(Node* l1, Node* l2)
 {
-	int r;
-	if ((l1->kind() == ATOM) && (l2->kind() == ATOM)) {
-		std::string s1, s2;
-		((Atom*)l1)->toString(s1);
-		((Atom*)l2)->toString(s2);
-		if (s1 == s2) {
-			return 0;
-		} else if (s1 > s2) {
+	struct Pair {
+		Node* a;
+		Node* b;
+	};
+	std::vector<Pair> st;
+
+	st.push_back({l1, l2});
+	while (!st.empty()) {
+		Pair p = st.back();
+		st.pop_back();
+		Node* a = p.a;
+		Node* b = p.b;
+		if ((a->kind() == ATOM) && (b->kind() == ATOM)) {
+			std::string s1, s2;
+			((Atom*)a)->toString(s1);
+			((Atom*)b)->toString(s2);
+			if (s1 == s2) {
+				continue;
+			} else if (s1 > s2) {
+				return 1;
+			} else {
+				return -1;
+			}
+		} else if (((a->kind() == PRED) && (b->kind() == PRED)) ||
+			   ((a->kind() == LIST) && (b->kind() == LIST))) {
+			st.push_back({a->Cdr(), b->Cdr()});
+			st.push_back({a->Car(), b->Car()});
+		} else if ((a->kind() == LIST) && (b->kind() == ATOM)) {
+			return -1;
+		} else if ((a->kind() == ATOM) && (b->kind() == LIST)) {
 			return 1;
 		} else {
 			return -1;
 		}
-	} else if ((l1->kind() == PRED) && (l2->kind() == PRED)) {
-		r = ModuleCompare(l1->Car(), l2->Car());
-		if (r != 0) {
-			return r;
-		}
-		return ModuleCompare(l1->Cdr(), l2->Cdr());
-	} else if ((l1->kind() == LIST) && (l2->kind() == LIST)) {
-		r = ModuleCompare(l1->Car(), l2->Car());
-		if (r != 0) {
-			return r;
-		}
-		return ModuleCompare(l1->Cdr(), l2->Cdr());
-	} else if ((l1->kind() == LIST) && (l2->kind() == ATOM)) {
-		return -1;
-	} else if ((l1->kind() == ATOM) && (l2->kind() == LIST)) {
-		return 1;
 	}
-	return -1;
+	return 0;
 }
 
 

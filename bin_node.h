@@ -383,11 +383,7 @@ public:
 	inline List(Node* n1, Node* n2) { k = LIST; car = n1; cdr = n2; }
 	inline ~List() {}
 
-#ifdef __CYGWIN__
 	Node* Val();
-#else
-	inline Node* Val() { return Car()->Val()->Cons(Cdr()->Val()); }
-#endif
 
 	// Node* Val();
 
@@ -397,65 +393,22 @@ public:
 	int   Eq(Node* nd);
 	int   Nul() { return 0; }
 
-	Node* Dup() {
-		if (dupp == NULL) 
-			dupp = Car()->Dup()->Cons(Cdr()->Dup());
-		return dupp; 
-	}
-	void  DuppClr() {
-		dupp = NULL; 
-		Car()->DuppClr();
-		Cdr()->DuppClr(); 
-	}
+	Node* Dup();
+	void  DuppClr();
 	Node* Insert(Node* nd);
 	void  Del();
 	Node* Find(Node* nd);
 
 	// print nodes
-	void printsub(FILE* fd) {
-		if (prcount >= PRCOUNTLIMIT) {
-			fprintf(fd, "( ...)");
-			return;
-		} else {
-			if (prcount < PrCount) {
-				prcount = PrCount;
-			} else {
-				prcount++;
-			}
-		}
-		fprintf(fd, "(");
-		Car()->printsub(fd);
-		Cdr()->printcdrsub(fd);
-		fprintf(fd, ")"); 
-	}
-
-	void printcdrsub(FILE* fd) {
-		if (prcount >= PRCOUNTLIMIT) {
-			fprintf(fd, " ...");
-			return;
-		} else {
-			if (prcount < PrCount) {
-				prcount = PrCount;
-			} else {
-				prcount++;
-			}
-		}
-		if (this != Nil) {
-			fprintf(fd, " ");
-			Car()->printsub(fd);
-			Cdr()->printcdrsub(fd);
-		}
-	}
+	void printsub(FILE* fd);
+	void printcdrsub(FILE* fd);
 
 	void Set(Node* n1, Node* n2) { car = n1; cdr = n2; }
 	void SetCar(Node* n) { car = n; }
 	void SetCdr(Node* n) { cdr = n; }
 
 	// GC
-	inline void gcmark() { 
-		//if (ref) return;
-		ref++; car->gcmark(); cdr->gcmark(); 
-	}
+	void gcmark();
 };
 
 extern Node* MkList(Node* n1);

@@ -270,77 +270,100 @@ static int OccursIn(Node* var, Node* term)
 /* unify the elements of the list. */
 int Unification(Node* pred1, Node* pred2, Node* env, Context* cx)
 {
-    Node *pr1 = pred1->Val();
-    Node *pr2 = pred2->Val();
+    struct Pair {
+	Node* p1;
+	Node* p2;
+    };
+    std::vector<Pair> st;
 
-//printf("* Unification     "); pred1->print(); printf(" : "); pred2->print();  printf("\n");
-//printf("* Unification Val "); pred1->Val()->print(); printf(" : "); pred2->Val()->print();  printf("\n");
+    st.push_back({pred1, pred2});
+    while (!st.empty()) {
+	Pair cur = st.back();
+	st.pop_back();
+	Node* a = cur.p1;
+	Node* b = cur.p2;
 
-    if (pr2->kind() == UNDEF) {
-	if (pr1 == pr2) {
-		return 1;
+	Knode ka = a->kind();
+	Knode kb = b->kind();
+
+	/* Both sides are already structural; Val() only copies them.
+	   Process their children iteratively without re-copying the tails. */
+	if (((ka == LIST) || (ka == PRED)) &&
+	    ((kb == LIST) || (kb == PRED))) {
+	    st.push_back({a->Cdr(), b->Cdr()});
+	    st.push_back({a->Car(), b->Car()});
+	    continue;
 	}
-	if (pr1->kind() == UNDEF) {
+
+	Node *pr1 = a->Val();
+	Node *pr2 = b->Val();
+
+	if (pr2->kind() == UNDEF) {
+	    if (pr1 == pr2) {
+		continue;
+	    }
+	    if (pr1->kind() == UNDEF) {
 		if ((((Undef*)pr1)->GetUndefValue() == pr2) ||
 		    (pr1 == ((Undef*)pr2)->GetUndefValue())) {
-			return 1;
+		    continue;
 		}
-	}
-	if (OccursIn(pr2, pr1)) {
+	    }
+	    if (OccursIn(pr2, pr1)) {
 		return 0;
+	    }
+
+	    SetEnv(env, pr2);
+	    ((Undef *) pr2)->Set(pr1);
+	    continue;
 	}
 
-	SetEnv(env, pr2);
-	((Undef *) pr2)->Set(pr1);
-	return 1;
-    }
-
-    if (pr1->kind() == UNDEF) {
-	if (pr1 == pr2) {
-		return 1;
-	}
-	if (((Undef*)pr1)->GetUndefValue() == pr2) {
-		return 1;
-	}
-	if (OccursIn(pr1, pr2)) {
+	if (pr1->kind() == UNDEF) {
+	    if (pr1 == pr2) {
+		continue;
+	    }
+	    if (((Undef*)pr1)->GetUndefValue() == pr2) {
+		continue;
+	    }
+	    if (OccursIn(pr1, pr2)) {
 		return 0;
+	    }
+
+	    SetEnv(env, pr1);
+	    ((Undef *) pr1)->Set(pr2);
+	    continue;
 	}
 
-	SetEnv(env, pr1);
-	((Undef *) pr1)->Set(pr2);
-	return 1;
-    }
+	if (pr1->kind() != pr2->kind()) {
+	    if (!(pr1->kind() == LIST && pr2->kind() == PRED) &&
+		!(pr1->kind() == PRED && pr2->kind() == LIST)) {
+		return 0;
+	    }
+	}
 
-    if (pr1->kind() != pr2->kind()) {
-	if (!(pr1->kind() == LIST && pr2->kind() == PRED) &&
-	    !(pr1->kind() == PRED && pr2->kind() == LIST)) {
+	switch (pr1->kind()) {
+	case PRED:
+	case LIST:
+	    st.push_back({a->Cdr(), b->Cdr()});
+	    st.push_back({a->Car(), b->Car()});
+	    break;
+	case ATOM:
+	    if (!pr1->Eq(pr2)) {
+		return 0;
+	    }
+	    break;
+	case VAR:
+	    // VAR needs not to be used.
+	    // The reason is because it is converted into set value or UNDEF
+	    syserr("Unification: pred1 is Var");
 	    return 0;
+	    break;
+	default:
+	    syserr("Unification: pred1 is undefined kind");
+	    return 0;
+	    break;
 	}
     }
-
-    switch (pr1->kind()) {
-    case PRED: 
-    case LIST:
-    	return  Unification(pred1->Car(), pred2->Car(), env, cx)
-    	       && Unification(pred1->Cdr(), pred2->Cdr(), env, cx);
-	break;
-    case ATOM:
-    	{
-	return pr1->Eq(pr2);
-	}
-	break;
-    case VAR:
-	// VAR needs not to be used.
-	// The reason is because it is converted into set value or UNDEF
-	syserr("Unification: pred1 is Var");
-	return 0;
-	break;
-    default:
-	syserr("Unification: pred1 is undefined kind");
-	return 0;
-	break;
-    }
-
+    return 1;
 }
 
 /* It is the Unify processing that does not have context in an argument. */

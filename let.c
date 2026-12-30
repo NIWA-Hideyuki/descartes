@@ -347,13 +347,13 @@ int int_push(Context* cx, Node* n1)
 	    	return 0;
 	}
 
-	cx->int_stack[cx->int_stackp] = i1;
-	cx->int_stackp++;
 	if (cx->int_stackp >= MAX_INT_STACK) {
 		syslist(n1);
 		syserr("stack overflow\n");
 		return 0;
 	}
+	cx->int_stack[cx->int_stackp] = i1;
+	cx->int_stackp++;
 	return 1;
 }
 
@@ -411,7 +411,9 @@ int int_plus(Context* cx)
 	}
 	i1 = cx->int_stack[cx->int_stackp];
 
-	cx->int_stack[cx->int_stackp-1] += i1;
+	cx->int_stack[cx->int_stackp-1] =
+		(long long)((unsigned long long)cx->int_stack[cx->int_stackp-1] +
+			    (unsigned long long)i1);
 	return 1;
 }
 
@@ -428,7 +430,9 @@ int int_minus(Context* cx)
 	}
 	i1 = cx->int_stack[cx->int_stackp];
 
-	cx->int_stack[cx->int_stackp-1] -= i1;
+	cx->int_stack[cx->int_stackp-1] =
+		(long long)((unsigned long long)cx->int_stack[cx->int_stackp-1] -
+			    (unsigned long long)i1);
 	return 1;
 }
 
@@ -445,7 +449,9 @@ int int_mult(Context* cx)
 	}
 	i1 = cx->int_stack[cx->int_stackp];
 
-	cx->int_stack[cx->int_stackp-1] *= i1;
+	cx->int_stack[cx->int_stackp-1] =
+		(long long)((unsigned long long)cx->int_stack[cx->int_stackp-1] *
+			    (unsigned long long)i1);
 	return 1;
 }
 
@@ -895,13 +901,13 @@ int float_push(Context* cx, Node* n1)
 	    	return 0;
 	}
 
-	cx->float_stack[cx->float_stackp] = r1;
-	cx->float_stackp++;
 	if (cx->float_stackp >= MAX_FLOAT_STACK) {
 		syslist(n1);
 		syserr("stack overflow\n");
 		return 0;
 	}
+	cx->float_stack[cx->float_stackp] = r1;
+	cx->float_stackp++;
 	return 1;
 }
 
@@ -1447,13 +1453,13 @@ int complex_push(Context* cx, Node* n1)
 	    	return 0;
 	}
 
-	cx->complex_stack[cx->complex_stackp] = c1;
-	cx->complex_stackp++;
 	if (cx->complex_stackp >= MAX_COMPLEX_STACK) {
 		syslist(n1);
 		syserr("stack overflow\n");
 		return 0;
 	}
+	cx->complex_stack[cx->complex_stackp] = c1;
+	cx->complex_stackp++;
 	return 1;
 }
 

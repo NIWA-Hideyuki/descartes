@@ -2434,7 +2434,20 @@ int GetLine(Context* cx, Node* goalscar, List* module)
 		cxpush(cx2, npred);
 		cxpush(cx2, env);
 //PrintNode("getline npred ", npred);
-		if ((rn=Unify(cx2, npred, cx->module))>0) {
+		jmp_buf savejb;
+		memcpy(&savejb, &program_jb, sizeof(jmp_buf));
+		if (setjmp(program_jb) != 0) {
+			memcpy(&program_jb, &savejb, sizeof(jmp_buf));
+			FILE* tmpfd = cx2->ioin;
+			PopContext(cx);
+			fclose(tmpfd);
+			unlink(tmpfilename);
+			longjmp(program_jb, -1);
+			return 0;
+		}
+		rn = Unify(cx2, npred, cx->module);
+		memcpy(&program_jb, &savejb, sizeof(jmp_buf));
+		if (rn > 0) {
 			cx->Merge(cx2);
 
 			fclose(cx2->ioin);
@@ -2519,7 +2532,20 @@ int SyntaxLine(Context* cx, Node* goalscar, List* module)
 		cxpush(cx2, npred);
 //PrintNode("syntax npred 1 ", npred);
 
-		if ((rn=Unify(cx2, npred, cx->module))>0) {
+		jmp_buf savejb;
+		memcpy(&savejb, &program_jb, sizeof(jmp_buf));
+		if (setjmp(program_jb) != 0) {
+			memcpy(&program_jb, &savejb, sizeof(jmp_buf));
+			FILE* tmpfd = cx2->ioin;
+			PopContext(cx);
+			fclose(tmpfd);
+			unlink(tmpfilename);
+			longjmp(program_jb, -1);
+			return 0;
+		}
+		rn = Unify(cx2, npred, cx->module);
+		memcpy(&program_jb, &savejb, sizeof(jmp_buf));
+		if (rn > 0) {
 
 //PrintNode("syntax npred 2 ", npred->Val());
 			cx->Merge(cx2);
@@ -3621,7 +3647,7 @@ int SubStr(Context* cx, Node* goalscar, List* module)
 	if (n1 > len) {
 		n1 = len;
 	}
-	if (n1+n2 > len) {
+	if (n2 > (long long)len - n1) {
 		n2 = len-n1;
 	}
 
@@ -6836,22 +6862,25 @@ int Seq(Context* cx, Node* goalscar, List* module)
 		syserr("usage : <seq VAR INIT LAST>\n");
 		return 0;
 	}
-	if ((init < last) ? (last - init > 1000000LL) : (init - last > 1000000LL)) {
+	unsigned long long span;
+	if (init < last) {
+		span = (unsigned long long)last - (unsigned long long)init;
+	} else {
+		span = (unsigned long long)init - (unsigned long long)last;
+	}
+	if (span > 1000000ULL) {
 		syserr("seq : range is too large\n");
 		return 0;
 	}
 
-	Node* n = Nil;
+	Node* n = MkList(mka(last));
+	long long count = (long long)span;
 	long long i;
-	if (init < last) {
-		n = MkList(mka(last));
-		for (i = last-1; i >= init; i--) {
-			n = Cons(mka(i), n);
-		}
-	} else {
-		n = MkList(mka(last));
-		for (i = last+1; i <= init; i++) {
-			n = Cons(mka(i), n);
+	for (i = 1; i <= count; i++) {
+		if (init < last) {
+			n = Cons(mka(last - i), n);
+		} else {
+			n = Cons(mka(last + i), n);
 		}
 	}
 

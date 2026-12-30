@@ -23,6 +23,7 @@
 #include <errno.h>
 
 #include <string>
+#include <vector>
 #include <complex>
 
 #include "syserr.h"
@@ -123,6 +124,89 @@ int FuncPred(Context* cx, Node* g, List* module, Node* &retn)
 }
 
 
+int FuncPredList(Context* cx, Node* g, List* module, Node* &retn)
+{
+	struct Frame {
+		Node* node;
+		Node* carval;
+		int car_rval;
+		int state;
+	};
+	std::vector<Frame> st;
+	Node* last = Nil;
+	int last_rval = 1;
+
+	st.push_back({g, Nil, 0, 0});
+	while (!st.empty()) {
+		Frame& f = st.back();
+
+		if (f.state == 0) {
+			cxpush(cx, f.node);
+			cxpush(cx, module);
+			f.state = 3;
+			Node* car = f.node->Car();
+			if (car->kind() == LIST) {
+				st.push_back({car, Nil, 0, 0});
+			} else {
+				Node* childret = Nil;
+				int r = FuncPredSub(cx, car, module, childret);
+				last = childret;
+				last_rval = r;
+			}
+			continue;
+		}
+
+		if (f.state == 3) {
+			if (last_rval < 0) {
+				cxpop(cx);
+				cxpop(cx);
+				st.pop_back();
+				continue;
+			}
+			f.carval = last;
+			f.car_rval = last_rval;
+			Node* cdr = f.node->Cdr();
+			if (cdr == Nil) {
+				cxpop(cx);
+				cxpop(cx);
+				last = Cons(f.carval, Nil);
+				last_rval = f.car_rval;
+				st.pop_back();
+			} else {
+				cxpush(cx, f.carval);
+				f.state = 5;
+				if (cdr->kind() == LIST) {
+					st.push_back({cdr, Nil, 0, 0});
+				} else {
+					Node* childret = Nil;
+					int r = FuncPredSub(cx, cdr, module, childret);
+					last = childret;
+					last_rval = r;
+				}
+			}
+			continue;
+		}
+
+		Node* carval = f.carval;
+		cxpop(cx);
+		cxpop(cx);
+		cxpop(cx);
+		st.pop_back();
+		if (last_rval < 0) {
+			continue;
+		}
+		last = Cons(carval, last);
+	}
+
+	if (last_rval < 0) {
+		retn = g;
+		return last_rval;
+	}
+	retn = last;
+	return last_rval;
+}
+
+
 int FuncPredSub(Context* cx, Node* g, List* module, Node* &retn)
 {
 	Node*	newn = Nil;
@@ -140,44 +224,13 @@ int FuncPredSub(Context* cx, Node* g, List* module, Node* &retn)
 	}
 #endif
 	
+	if (g->kind() == LIST) {
+		return FuncPredList(cx, g, module, retn);
+	}
+
 	if (g->kind() == ATOM || g->kind() == VAR || g->kind() == UNDEF) {
 		retn = g;
 		return 1;
-	} else if (g->kind() == LIST) {
-		retncar = retncdr = Nil;
-		cxpush(cx, g);
-		cxpush(cx, module);
-		if(!((rval = FuncPredSub(cx, g->Car(), module, retncar))>=0)) {
-			cxpop(cx);
-			cxpop(cx);
-			retn = g;
-			return rval;
-		}
-/*
-		cxpop(cx);
-		cxpop(cx);
-		cxpush(cx, g);
-		cxpush(cx, module);
-*/
-		if (g->Cdr() == Nil) {
-			cxpop(cx);
-			cxpop(cx);
-			retncdr = Nil;
-		} else {
-			cxpush(cx, retncar);
-			if(!((rval = FuncPredSub(cx, g->Cdr(), module, retncdr))>=0)) {
-				cxpop(cx);
-				cxpop(cx);
-				cxpop(cx);
-				retn = g;
-				return rval;
-			}
-			cxpop(cx);
-			cxpop(cx);
-			cxpop(cx);
-		}
-		retn = Cons(retncar, retncdr);
-		return rval;
 	} else { // if g->kind() == PRED
 		if (g->Car()->Eq(mka("quote"))) {
 			retn = g->Cdr()->Car();

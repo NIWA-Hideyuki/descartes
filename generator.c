@@ -809,6 +809,10 @@ int generator_permutationAll(Context* cx, Node* goalscar, List* module)
 		syserr("usage: ::generator permutationAll : LEN is longer than the length of LIST.\n");
 		return 0;
 	}
+	if (len > 1000) {
+		syserr("usage: ::generator permutationAll : LEN is too large.\n");
+		return 0;
+	}
 	
 	std::vector<Node*> data(len1);
 	std::vector<Node*> out(len);
@@ -1045,6 +1049,10 @@ int generator_combinationAll(Context* cx, Node* goalscar, List* module)
 
 	if (len > len1) {
 		syserr("usage: ::generator combinationAll : LEN is longer than the length of LIST.\n");
+		return 0;
+	}
+	if (len > 1000) {
+		syserr("usage: ::generator combinationAll : LEN is too large.\n");
 		return 0;
 	}
 
