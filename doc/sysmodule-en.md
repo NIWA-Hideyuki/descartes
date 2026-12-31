@@ -587,6 +587,39 @@ The file of FILE-NAME is opened in postscript writing, and PRED is performed.
 
 The file of FILE-NAME is opened in postscript writing, and PRED is performed.
 
+### `::sys <http METHOD URL HEADERS BODY STATUS RESP-HEADERS RESP-BODY>`
+
+Performs an HTTPS request to a REST API and sets the HTTP status code, the list of response headers, and the response body.
+
+METHOD is one of GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS. HEADERS is a list of "Name: value" strings; () means no headers. BODY is a string ("" for none).
+
+For security, the following restrictions apply.
+
+- Only https:// URLs are allowed. TLS certificates are always verified and cannot be disabled.
+- Redirects are not followed (a 3xx status and its headers are returned as-is).
+- Hosts that may be accessed must be listed in the DESCARTES_NET_ALLOW environment variable, comma separated: host, *.domain, host:port or *. The default port is 443 only when the port is omitted. If the variable is unset or empty, all network access is denied.
+- Limits: request body 4MiB, response body 8MiB, response headers 256KiB, request headers 64 entries / 16KiB.
+- Control headers such as Host, Content-Length and Transfer-Encoding cannot be specified.
+- The transfer is performed by the system curl command (/usr/bin/curl etc.) without a shell. Authentication headers are never passed in process arguments or written to files.
+- Binary responses containing NUL bytes are not supported.
+
+On failure the predicate is false and the reason is printed to standard error. Not supported on Windows.
+
+Example:
+
+```
+$ DESCARTES_NET_ALLOW=api.github.com descartes program.car
+```
+
+```
+? ::sys <http GET "https://api.github.com/zen" ("User-Agent: descartes") "" #status #hdrs #body>
+ ::sys <print #status #body>;
+```
+
+### `::sys <urlencode VAR STRING>`
+
+Percent-encodes STRING for use in a URL query and sets it to VAR. Alphanumerics and - _ . ~ are kept as-is.
+
 ### `::sys <gettime VAR>`
 
 The present time is set as a variable by a micro second bit.

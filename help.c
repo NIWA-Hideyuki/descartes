@@ -946,6 +946,26 @@ int HelpPrint(std::string s)
 		printf("	performed into all the applicable portions of \n");
 		printf("	STRINGS. (It does not operate on Windows.)\n");
 		printf("\n");
+	} else if ((s == "http") ) { 
+		printf("::sys <http METHOD URL HEADERS BODY STATUS RESP-HEADERS RESP-BODY>\n");
+		printf("\n");
+		printf("	Performs an HTTPS request to a REST API and sets the HTTP\n");
+		printf("	status code, the response header list and the response body.\n");
+		printf("	METHOD is GET, POST, PUT, PATCH, DELETE, HEAD or OPTIONS.\n");
+		printf("	HEADERS is a list of 'Name: value' strings, BODY is a string.\n");
+		printf("	Only https:// URLs are allowed and TLS certificates are always\n");
+		printf("	verified. Redirects are not followed.\n");
+		printf("	Hosts that may be accessed must be listed in the environment\n");
+		printf("	variable DESCARTES_NET_ALLOW (comma separated: host,\n");
+		printf("	*.domain, host:port, *). The request is sent by the system\n");
+		printf("	curl command. (It does not operate on Windows.)\n");
+		printf("\n");
+	} else if ((s == "urlencode") ) { 
+		printf("::sys <urlencode VAR STRING>\n");
+		printf("\n");
+		printf("	Percent-encodes STRING for a URL query and sets it to VAR.\n");
+		printf("	Unreserved characters A-Z a-z 0-9 - _ . ~ are kept as-is.\n");
+		printf("\n");
 	} else if ((s == "image") ) { 
 		printf("::sys <image VAR COMPLEX>\n");
 		printf("\n");
@@ -2487,6 +2507,8 @@ int HelpSysCmd()
 	printf("openr, ");
 	printf("openw, ");
 	printf("openwp, ");
+	printf("http, ");
+	printf("urlencode, ");
 	printf("gettime, ");
 	printf("time, ");
 	printf("date, ");
@@ -3911,6 +3933,24 @@ int HelpSys(const char* name)
 	printf("\n");
 	printf("	The file of FILE-NAME is opened in postscript \n");
 	printf("	writing, and PRED is performed.\n");
+	printf("\n");
+	printf("::sys <http METHOD URL HEADERS BODY STATUS RESP-HEADERS RESP-BODY>\n");
+	printf("\n");
+	printf("	Performs an HTTPS request to a REST API and sets the HTTP\n");
+	printf("	status code, the response header list and the response body.\n");
+	printf("	METHOD is GET, POST, PUT, PATCH, DELETE, HEAD or OPTIONS.\n");
+	printf("	HEADERS is a list of 'Name: value' strings, BODY is a string.\n");
+	printf("	Only https:// URLs are allowed and TLS certificates are always\n");
+	printf("	verified. Redirects are not followed.\n");
+	printf("	Hosts that may be accessed must be listed in the environment\n");
+	printf("	variable DESCARTES_NET_ALLOW (comma separated: host,\n");
+	printf("	*.domain, host:port, *). The request is sent by the system\n");
+	printf("	curl command. (It does not operate on Windows.)\n");
+	printf("\n");
+	printf("::sys <urlencode VAR STRING>\n");
+	printf("\n");
+	printf("	Percent-encodes STRING for a URL query and sets it to VAR.\n");
+	printf("	Unreserved characters A-Z a-z 0-9 - _ . ~ are kept as-is.\n");
 	printf("\n");
 	printf("::sys <gettime VAR>\n");
 	printf("\n");

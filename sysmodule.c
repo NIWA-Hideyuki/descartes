@@ -33,6 +33,11 @@
 
 #ifndef __MINGW32__ 
 #include <sys/times.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 
 #if HAVE_LIBREADLINE
 #include <readline/readline.h>
@@ -125,6 +130,8 @@ int Avgf(Context* cx, Node* goalscar, List* module);
 int DoOpenR(Context* cx, Node* goalscar, List* module);
 int DoOpenW(Context* cx, Node* goalscar, List* module);
 int DoOpenWP(Context* cx, Node* goalscar, List* module);
+int DoHttp(Context* cx, Node* goalscar, List* module);
+int DoUrlEncode(Context* cx, Node* goalscar, List* module);
 
 int DoGetc(Context* cx, Node* goalscar, List* module);
 int DoPutc(Context* cx, Node* goalscar, List* module);
@@ -810,6 +817,12 @@ int sysmodule(Context* cx, Node* goalscar, Node* goalscdr,
 			return 1;
 		} else if (s == "openwp") {
 			r = DoOpenWP(cx, goalscar, module);
+			return 1;
+		} else if (s == "http") {
+			r = DoHttp(cx, goalscar, module);
+			return 1;
+		} else if (s == "urlencode") {
+			r = DoUrlEncode(cx, goalscar, module);
 			return 1;
 		} else if (s == "gettime") {
 			r = GetTime(cx, goalscar, module);
@@ -2244,6 +2257,976 @@ int DoOpenWP(Context* cx, Node* goalscar, List* module)
 }
 
 
+
+#ifndef __MINGW32__
+/* ------------------------------------------------------------------ */
+/*  HTTP(S) client predicates                                          */
+/*                                                                     */
+/*  <http METHOD URL HEADERS BODY STATUS RESP-HEADERS RESP-BODY>       */
+/*                                                                     */
+/*  The transfer is performed by the system curl executable (no shell  */
+/*  is involved), HTTPS only, TLS verification always enabled, no      */
+/*  redirects, host allowlist via DESCARTES_NET_ALLOW.                 */
+/* ------------------------------------------------------------------ */
+
+namespace {
+
+const size_t HTTP_MAX_URL = 8192;
+const size_t HTTP_MAX_REQ_BODY = 4 * 1024 * 1024;
+const size_t HTTP_MAX_RESP_BODY = 8 * 1024 * 1024;
+const size_t HTTP_MAX_RESP_HEADERS = 256 * 1024;
+const size_t HTTP_MAX_REQ_HEADER_BYTES = 16 * 1024;
+const size_t HTTP_MAX_REQ_HEADER_COUNT = 64;
+const size_t HTTP_MAX_HEADER_LINE = 8192;
+const size_t HTTP_MAX_RESP_HEADER_COUNT = 256;
+const long long HTTP_HARD_TIMEOUT_MS = 45000;
+
+struct HttpTempFile {
+	std::string path;
+	~HttpTempFile() {
+		if (!path.empty()) {
+			unlink(path.c_str());
+		}
+	}
+};
+
+static std::string HttpLower(const std::string& s)
+{
+	std::string r = s;
+	for (size_t i = 0; i < r.size(); i++) {
+		if (r[i] >= 'A' && r[i] <= 'Z') {
+			r[i] = (char)(r[i] - 'A' + 'a');
+		}
+	}
+	return r;
+}
+
+static std::string HttpTrim(const std::string& s)
+{
+	size_t b = 0, e = s.size();
+	while (b < e && (s[b] == ' ' || s[b] == '\t')) b++;
+	while (e > b && (s[e-1] == ' ' || s[e-1] == '\t')) e--;
+	return s.substr(b, e - b);
+}
+
+static bool HttpIsDigits(const std::string& s)
+{
+	if (s.empty()) return false;
+	for (size_t i = 0; i < s.size(); i++) {
+		if (s[i] < '0' || s[i] > '9') return false;
+	}
+	return true;
+}
+
+static std::string HttpDec(int n)
+{
+	char buf[32];
+	snprintf(buf, sizeof(buf), "%d", n);
+	return std::string(buf);
+}
+
+/* returns 0: network disabled, 1: host denied, 2: allowed */
+static int HttpHostAccess(const std::string& host, int port)
+{
+	const char* env = getenv("DESCARTES_NET_ALLOW");
+	if (env == NULL || env[0] == '\0') {
+		return 0;
+	}
+	bool any = false;
+	const char* p = env;
+	while (*p) {
+		const char* q = p;
+		while (*q && *q != ',') q++;
+		std::string ent = HttpTrim(std::string(p, (size_t)(q - p)));
+		p = *q ? q + 1 : q;
+		if (ent.empty()) continue;
+		any = true;
+
+		int eport = -1;
+		std::string pat = ent;
+		size_t c = ent.find_last_of(':');
+		if (c != std::string::npos) {
+			std::string ps = ent.substr(c + 1);
+			if (!HttpIsDigits(ps) || ps.size() > 5) continue;
+			eport = atoi(ps.c_str());
+			if (eport < 1 || eport > 65535) continue;
+			pat = ent.substr(0, c);
+		}
+
+		std::string lpat = HttpLower(pat);
+		if (lpat.empty()) continue;
+
+		bool match = false;
+		if (lpat == "*") {
+			match = true;
+		} else if (lpat.size() > 2 && lpat[0] == '*' && lpat[1] == '.') {
+			std::string suf = lpat.substr(1);
+			if (host.size() > suf.size() &&
+			    host.compare(host.size() - suf.size(), suf.size(), suf) == 0) {
+				match = true;
+			}
+		} else {
+			match = (host == lpat);
+		}
+		if (!match) continue;
+
+		if (eport < 0) {
+			if (port == 443) return 2;
+		} else {
+			if (port == eport) return 2;
+		}
+	}
+	return any ? 1 : 0;
+}
+
+static bool HttpParseUrl(const std::string& url, std::string& host,
+                         int& port, std::string& err)
+{
+	if (url.empty()) {
+		err = "URL is empty";
+		return false;
+	}
+	if (url.size() > HTTP_MAX_URL) {
+		err = "URL is too long";
+		return false;
+	}
+	for (size_t i = 0; i < url.size(); i++) {
+		unsigned char c = (unsigned char)url[i];
+		if (c <= 0x20 || c == 0x7f || c == '"' || c == '\\') {
+			err = "URL contains an invalid character";
+			return false;
+		}
+	}
+	size_t sep = url.find("://");
+	if (sep == std::string::npos) {
+		err = "URL has no scheme";
+		return false;
+	}
+	if (HttpLower(url.substr(0, sep)) != "https") {
+		err = "only https:// URLs are allowed";
+		return false;
+	}
+	size_t abeg = sep + 3;
+	size_t aend = url.find_first_of("/?#", abeg);
+	if (aend == std::string::npos) aend = url.size();
+	std::string auth = url.substr(abeg, aend - abeg);
+	if (auth.empty()) {
+		err = "URL has no host";
+		return false;
+	}
+	if (auth.find('@') != std::string::npos) {
+		err = "userinfo in URL is not allowed";
+		return false;
+	}
+	if (auth.find('[') != std::string::npos || auth.find(']') != std::string::npos) {
+		err = "IPv6 literal hosts are not supported";
+		return false;
+	}
+
+	std::string h;
+	port = 443;
+	size_t colon = auth.find(':');
+	if (colon != std::string::npos) {
+		if (auth.find(':', colon + 1) != std::string::npos) {
+			err = "invalid host:port in URL";
+			return false;
+		}
+		h = auth.substr(0, colon);
+		std::string ps = auth.substr(colon + 1);
+		if (!HttpIsDigits(ps) || ps.size() > 5) {
+			err = "invalid port in URL";
+			return false;
+		}
+		port = atoi(ps.c_str());
+		if (port < 1 || port > 65535) {
+			err = "invalid port in URL";
+			return false;
+		}
+	} else {
+		h = auth;
+	}
+
+	if (h.empty() || h.size() > 253) {
+		err = "invalid host in URL";
+		return false;
+	}
+	size_t start = 0;
+	for (;;) {
+		size_t dot = h.find('.', start);
+		std::string label = (dot == std::string::npos)
+		                    ? h.substr(start) : h.substr(start, dot - start);
+		if (label.empty() || label.size() > 63) {
+			err = "invalid host in URL";
+			return false;
+		}
+		for (size_t i = 0; i < label.size(); i++) {
+			char c = label[i];
+			bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+			          || (c >= '0' && c <= '9') || c == '-';
+			if (!ok) {
+				err = "invalid host in URL";
+				return false;
+			}
+		}
+		if (label[0] == '-' || label[label.size() - 1] == '-') {
+			err = "invalid host in URL";
+			return false;
+		}
+		if (dot == std::string::npos) break;
+		start = dot + 1;
+	}
+
+	host = HttpLower(h);
+	return true;
+}
+
+static bool HttpMethodAllowed(const std::string& m)
+{
+	return m == "GET" || m == "POST" || m == "PUT" || m == "PATCH"
+	       || m == "DELETE" || m == "HEAD" || m == "OPTIONS";
+}
+
+static bool HttpIsTchar(unsigned char c)
+{
+	if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+	    || (c >= '0' && c <= '9')) {
+		return true;
+	}
+	switch (c) {
+	case '!': case '#': case '$': case '%': case '&': case '\'':
+	case '*': case '+': case '-': case '.': case '^': case '_':
+	case '`': case '|': case '~':
+		return true;
+	}
+	return false;
+}
+
+static bool HttpCheckHeader(const std::string& line, std::string& out,
+                            std::string& err)
+{
+	if (line.size() > HTTP_MAX_HEADER_LINE) {
+		err = "request header line is too long";
+		return false;
+	}
+	for (size_t i = 0; i < line.size(); i++) {
+		unsigned char c = (unsigned char)line[i];
+		if (c == '\r' || c == '\n' || c == '\0') {
+			err = "request header contains an invalid character";
+			return false;
+		}
+	}
+	size_t colon = line.find(':');
+	if (colon == std::string::npos || colon == 0) {
+		err = "request header must be a string 'Name: value'";
+		return false;
+	}
+	std::string name = line.substr(0, colon);
+	for (size_t i = 0; i < name.size(); i++) {
+		if (!HttpIsTchar((unsigned char)name[i])) {
+			err = "invalid request header name";
+			return false;
+		}
+	}
+	std::string lname = HttpLower(name);
+	if (lname == "host" || lname == "content-length"
+	    || lname == "transfer-encoding" || lname == "connection"
+	    || lname == "expect" || lname == "proxy-connection"
+	    || lname == "proxy-authorization") {
+		err = "request header '" + name + "' is not allowed";
+		return false;
+	}
+	std::string value = HttpTrim(line.substr(colon + 1));
+	for (size_t i = 0; i < value.size(); i++) {
+		unsigned char c = (unsigned char)value[i];
+		if (c == '\t') continue;
+		if (c < 0x20 || c == 0x7f) {
+			err = "request header value contains a control character";
+			return false;
+		}
+	}
+	out = name + ": " + value;
+	return true;
+}
+
+static void HttpCurlQuote(const std::string& in, std::string& out)
+{
+	out += '"';
+	for (size_t i = 0; i < in.size(); i++) {
+		unsigned char c = (unsigned char)in[i];
+		switch (c) {
+		case '\\': out += "\\\\"; break;
+		case '"':  out += "\\\""; break;
+		case '\t': out += "\\t"; break;
+		case '\r': out += "\\r"; break;
+		case '\n': out += "\\n"; break;
+		default:   out += (char)c; break;
+		}
+	}
+	out += '"';
+}
+
+static void HttpSetCloexec(int fd)
+{
+	int fl = fcntl(fd, F_GETFD, 0);
+	if (fl >= 0) fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
+}
+
+static void HttpSetNonblock(int fd)
+{
+	int fl = fcntl(fd, F_GETFL, 0);
+	if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+}
+
+static long long HttpNowMs()
+{
+	struct timeval tv;
+	gettimeofday(&tv, NULL);
+	return (long long)tv.tv_sec * 1000LL + (long long)tv.tv_usec / 1000LL;
+}
+
+static const char* HttpFindCurl()
+{
+	static const char* const paths[] = {
+		"/usr/bin/curl", "/bin/curl", "/usr/local/bin/curl",
+		"/usr/bin/curl-minimal", NULL
+	};
+	for (int i = 0; paths[i] != NULL; i++) {
+		if (access(paths[i], X_OK) == 0) {
+			return paths[i];
+		}
+	}
+	return NULL;
+}
+
+static bool HttpWriteBodyFile(HttpTempFile& tf, const std::string& body,
+                              std::string& err)
+{
+	if (tmppath == NULL || tmppath[0] == '\0') {
+		err = "temporary directory is not set";
+		return false;
+	}
+	char tmpl[MAXPATHLEN];
+	int n = snprintf(tmpl, sizeof(tmpl), "%s/descartes-body-XXXXXX", tmppath);
+	if (n < 0 || (size_t)n >= sizeof(tmpl)) {
+		err = "temporary path is too long";
+		return false;
+	}
+	int fd = mkstemp(tmpl);
+	if (fd < 0) {
+		err = "cannot create a temporary file";
+		return false;
+	}
+	tf.path = tmpl;
+	size_t off = 0;
+	while (off < body.size()) {
+		ssize_t w = write(fd, body.data() + off, body.size() - off);
+		if (w < 0) {
+			if (errno == EINTR) continue;
+			close(fd);
+			err = "cannot write a temporary file";
+			return false;
+		}
+		off += (size_t)w;
+	}
+	if (close(fd) != 0) {
+		err = "cannot write a temporary file";
+		return false;
+	}
+	return true;
+}
+
+struct HttpOutcome {
+	int status;
+	std::string body;
+	std::vector<std::string> headers;
+};
+
+static bool HttpPerform(const std::string& url, const std::string& method,
+                        const std::vector<std::string>& reqheaders,
+                        const std::string& body, HttpOutcome& out,
+                        std::string& err)
+{
+	const char* curlpath = HttpFindCurl();
+	if (curlpath == NULL) {
+		err = "curl executable was not found (/usr/bin/curl etc.)";
+		return false;
+	}
+
+	std::string cfg;
+	cfg += "url = ";
+	HttpCurlQuote(url, cfg);
+	cfg += "\n";
+	if (method != "HEAD") {
+		cfg += "request = ";
+		HttpCurlQuote(method, cfg);
+		cfg += "\n";
+	}
+	for (size_t i = 0; i < reqheaders.size(); i++) {
+		cfg += "header = ";
+		HttpCurlQuote(reqheaders[i], cfg);
+		cfg += "\n";
+	}
+
+	bool sendbody = (!body.empty()) || method == "POST"
+	                || method == "PUT" || method == "PATCH";
+	HttpTempFile bodyfile;
+	if (sendbody) {
+		if (!HttpWriteBodyFile(bodyfile, body, err)) {
+			return false;
+		}
+	}
+
+	int cfgp[2] = { -1, -1 };
+	int outp[2] = { -1, -1 };
+	int errp[2] = { -1, -1 };
+	if (pipe(cfgp) != 0) {
+		err = "cannot create a pipe";
+		return false;
+	}
+	if (pipe(outp) != 0) {
+		close(cfgp[0]); close(cfgp[1]);
+		err = "cannot create a pipe";
+		return false;
+	}
+	if (pipe(errp) != 0) {
+		close(cfgp[0]); close(cfgp[1]);
+		close(outp[0]); close(outp[1]);
+		err = "cannot create a pipe";
+		return false;
+	}
+	HttpSetCloexec(cfgp[0]); HttpSetCloexec(cfgp[1]);
+	HttpSetCloexec(outp[0]); HttpSetCloexec(outp[1]);
+	HttpSetCloexec(errp[0]); HttpSetCloexec(errp[1]);
+
+	std::vector<const char*> av;
+	av.push_back(curlpath);
+	av.push_back("-q");
+	av.push_back("--silent");
+	av.push_back("--proto");
+	av.push_back("=https");
+	av.push_back("--max-redirs");
+	av.push_back("0");
+	av.push_back("--globoff");
+	av.push_back("--tlsv1.2");
+	av.push_back("--connect-timeout");
+	av.push_back("10");
+	av.push_back("--max-time");
+	av.push_back("30");
+	av.push_back("--user-agent");
+	av.push_back("descartes-http");
+	av.push_back("--dump-header");
+	av.push_back("/dev/stderr");
+	av.push_back("--config");
+	av.push_back("-");
+	std::string bodyarg;
+	if (method == "HEAD") {
+		av.push_back("--head");
+		av.push_back("--output");
+		av.push_back("/dev/null");
+	}
+	if (sendbody) {
+		bodyarg = "@" + bodyfile.path;
+		av.push_back("--data-binary");
+		av.push_back(bodyarg.c_str());
+	}
+	av.push_back(NULL);
+
+	pid_t pid = fork();
+	if (pid < 0) {
+		close(cfgp[0]); close(cfgp[1]);
+		close(outp[0]); close(outp[1]);
+		close(errp[0]); close(errp[1]);
+		err = "fork failed";
+		return false;
+	}
+	if (pid == 0) {
+		signal(SIGPIPE, SIG_DFL);
+		dup2(cfgp[0], STDIN_FILENO);
+		dup2(outp[1], STDOUT_FILENO);
+		dup2(errp[1], STDERR_FILENO);
+		close(cfgp[0]); close(cfgp[1]);
+		close(outp[0]); close(outp[1]);
+		close(errp[0]); close(errp[1]);
+		execv(curlpath, (char* const*)&av[0]);
+		_exit(127);
+	}
+
+	close(cfgp[0]); cfgp[0] = -1;
+	close(outp[1]); outp[1] = -1;
+	close(errp[1]); errp[1] = -1;
+
+	HttpSetNonblock(cfgp[1]);
+	HttpSetNonblock(outp[0]);
+	HttpSetNonblock(errp[0]);
+
+	struct sigaction sa_old, sa_new;
+	bool sig_saved = false;
+	if (sigaction(SIGPIPE, NULL, &sa_old) == 0) {
+		sa_new = sa_old;
+		sa_new.sa_handler = SIG_IGN;
+		sigemptyset(&sa_new.sa_mask);
+		sa_new.sa_flags = 0;
+		if (sigaction(SIGPIPE, &sa_new, NULL) == 0) {
+			sig_saved = true;
+		}
+	}
+
+	int cfgfd = cfgp[1];
+	int outfd = outp[0];
+	int errfd = errp[0];
+	size_t cfgoff = 0;
+	std::string respbody;
+	std::string hdrs;
+	bool failed = false;
+	long long deadline = HttpNowMs() + HTTP_HARD_TIMEOUT_MS;
+
+	while (cfgfd >= 0 || outfd >= 0 || errfd >= 0) {
+		struct pollfd p[3];
+		int n = 0;
+		int ic = -1, io = -1, ie = -1;
+		if (cfgfd >= 0) {
+			p[n].fd = cfgfd; p[n].events = POLLOUT; p[n].revents = 0;
+			ic = n; n++;
+		}
+		if (outfd >= 0) {
+			p[n].fd = outfd; p[n].events = POLLIN; p[n].revents = 0;
+			io = n; n++;
+		}
+		if (errfd >= 0) {
+			p[n].fd = errfd; p[n].events = POLLIN; p[n].revents = 0;
+			ie = n; n++;
+		}
+		long long rem = deadline - HttpNowMs();
+		if (rem <= 0) {
+			failed = true;
+			err = "request timed out";
+			break;
+		}
+		int pr = poll(p, n, (int)(rem > 500 ? 500 : rem));
+		if (pr < 0) {
+			if (errno == EINTR) continue;
+			failed = true;
+			err = "poll failed";
+			break;
+		}
+		if (ic >= 0 && (p[ic].revents & (POLLOUT | POLLERR | POLLHUP))) {
+			if (cfgoff < cfg.size()) {
+				ssize_t w = write(cfgfd, cfg.data() + cfgoff,
+				                  cfg.size() - cfgoff);
+				if (w > 0) {
+					cfgoff += (size_t)w;
+				} else if (w < 0 && errno == EINTR) {
+					/* retry */
+				} else if (w < 0 && (errno == EAGAIN
+				                     || errno == EWOULDBLOCK)) {
+					/* retry later */
+				} else {
+					close(cfgfd);
+					cfgfd = -1;
+				}
+			}
+			if (cfgfd >= 0 && cfgoff >= cfg.size()) {
+				close(cfgfd);
+				cfgfd = -1;
+			}
+		}
+		if (io >= 0 && (p[io].revents & (POLLIN | POLLHUP | POLLERR))) {
+			char buf[65536];
+			for (;;) {
+				ssize_t r = read(outfd, buf, sizeof(buf));
+				if (r > 0) {
+					if (respbody.size() + (size_t)r > HTTP_MAX_RESP_BODY) {
+						failed = true;
+						err = "response body is too large";
+						break;
+					}
+					respbody.append(buf, (size_t)r);
+				} else if (r == 0) {
+					close(outfd);
+					outfd = -1;
+					break;
+				} else if (errno == EINTR) {
+					continue;
+				} else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+					break;
+				} else {
+					close(outfd);
+					outfd = -1;
+					break;
+				}
+			}
+			if (failed) break;
+		}
+		if (ie >= 0 && (p[ie].revents & (POLLIN | POLLHUP | POLLERR))) {
+			char buf[65536];
+			for (;;) {
+				ssize_t r = read(errfd, buf, sizeof(buf));
+				if (r > 0) {
+					if (hdrs.size() + (size_t)r > HTTP_MAX_RESP_HEADERS) {
+						failed = true;
+						err = "response headers are too large";
+						break;
+					}
+					hdrs.append(buf, (size_t)r);
+				} else if (r == 0) {
+					close(errfd);
+					errfd = -1;
+					break;
+				} else if (errno == EINTR) {
+					continue;
+				} else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+					break;
+				} else {
+					close(errfd);
+					errfd = -1;
+					break;
+				}
+			}
+			if (failed) break;
+		}
+	}
+
+	if (failed) {
+		kill(pid, SIGKILL);
+	}
+	if (cfgfd >= 0) close(cfgfd);
+	if (outfd >= 0) close(outfd);
+	if (errfd >= 0) close(errfd);
+	int wstatus = 0;
+	pid_t wr;
+	do {
+		wr = waitpid(pid, &wstatus, 0);
+	} while (wr < 0 && errno == EINTR);
+	if (sig_saved) {
+		sigaction(SIGPIPE, &sa_old, NULL);
+	}
+
+	if (failed) {
+		return false;
+	}
+	if (!WIFEXITED(wstatus) || WEXITSTATUS(wstatus) != 0) {
+		if (WIFSIGNALED(wstatus)) {
+			err = "curl was terminated by signal " + HttpDec(WTERMSIG(wstatus));
+		} else {
+			int code = WIFEXITED(wstatus) ? WEXITSTATUS(wstatus) : -1;
+			err = "curl failed (exit code " + HttpDec(code) + ")";
+		}
+		return false;
+	}
+
+	int status = 0;
+	std::vector<std::string> cur;
+	size_t pos = 0;
+	while (pos <= hdrs.size()) {
+		size_t nl = hdrs.find('\n', pos);
+		std::string line = (nl == std::string::npos)
+		                   ? hdrs.substr(pos) : hdrs.substr(pos, nl - pos);
+		pos = (nl == std::string::npos) ? hdrs.size() + 1 : nl + 1;
+		if (!line.empty() && line[line.size() - 1] == '\r') {
+			line.erase(line.size() - 1);
+		}
+		if (line.size() >= 5 && line.compare(0, 5, "HTTP/") == 0) {
+			size_t sp = line.find(' ');
+			status = 0;
+			if (sp != std::string::npos) {
+				while (sp + 1 < line.size() && line[sp + 1] == ' ') sp++;
+				size_t ds = sp + 1;
+				if (ds + 3 <= line.size()
+				    && line[ds] >= '0' && line[ds] <= '9'
+				    && line[ds+1] >= '0' && line[ds+1] <= '9'
+				    && line[ds+2] >= '0' && line[ds+2] <= '9') {
+					status = (line[ds]-'0')*100
+					         + (line[ds+1]-'0')*10
+					         + (line[ds+2]-'0');
+				}
+			}
+			cur.clear();
+			continue;
+		}
+		if (line.empty()) continue;
+		if (line[0] == ' ' || line[0] == '\t') {
+			if (!cur.empty()) {
+				std::string cont = HttpTrim(line);
+				if (!cont.empty()
+				    && cur.back().size() + 1 + cont.size() <= HTTP_MAX_HEADER_LINE) {
+					cur.back() += " ";
+					cur.back() += cont;
+				}
+			}
+			continue;
+		}
+		if (line.find(':') == std::string::npos) continue;
+		if (cur.size() < HTTP_MAX_RESP_HEADER_COUNT) {
+			std::string clean;
+			for (size_t i = 0; i < line.size(); i++) {
+				if (line[i] != '\0') clean += line[i];
+			}
+			cur.push_back(clean);
+		}
+	}
+
+	if (status < 100 || status > 599) {
+		err = "no valid HTTP status line in response";
+		return false;
+	}
+	if (respbody.find('\0') != std::string::npos) {
+		err = "binary response body is not supported";
+		return false;
+	}
+
+	out.status = status;
+	out.headers = cur;
+	out.body = respbody;
+	return true;
+}
+
+} /* namespace */
+
+int DoHttp(Context* cx, Node* goalscar, List* module)
+{
+	Node* g = goalscar->Cdr()->Val();
+	if (ListLength(g) != 7) {
+		syserr("usage : <http METHOD URL HEADERS BODY STATUS RESP-HEADERS RESP-BODY>\n");
+		return -1;
+	}
+
+	int rn;
+	Node* nmethod = g->Car()->Val();
+	if ((rn = FuncArg(cx, nmethod, goalscar, module)) <= 0) {
+		syserr("http: failed in the evaluation of METHOD.\n");
+		return -1;
+	}
+	if (nmethod->kind() != ATOM) {
+		syserr("http: METHOD must be a string.\n");
+		return -1;
+	}
+	std::string method;
+	((Atom*)nmethod)->toString(method);
+
+	g = g->Cdr();
+	Node* nurl = g->Car()->Val();
+	if ((rn = FuncArg(cx, nurl, goalscar, module)) <= 0) {
+		syserr("http: failed in the evaluation of URL.\n");
+		return -1;
+	}
+	if (nurl->kind() != ATOM) {
+		syserr("http: URL must be a string.\n");
+		return -1;
+	}
+	std::string url;
+	((Atom*)nurl)->toString(url);
+
+	g = g->Cdr();
+	Node* nhdrs = g->Car()->Val();
+	if ((rn = FuncArg(cx, nhdrs, goalscar, module)) <= 0) {
+		syserr("http: failed in the evaluation of HEADERS.\n");
+		return -1;
+	}
+	if (nhdrs != Nil && nhdrs->kind() != LIST) {
+		syserr("http: HEADERS must be a list of strings.\n");
+		return -1;
+	}
+
+	std::vector<std::string> reqheaders;
+	if (nhdrs != Nil) {
+		size_t total = 0;
+		Node* n = nhdrs;
+		while (n != Nil) {
+			if (n->kind() != LIST) {
+				syserr("http: HEADERS must be a list of strings.\n");
+				return -1;
+			}
+			Node* eh = n->Car()->Val();
+			if (eh->kind() != ATOM) {
+				syserr("http: HEADERS must be a list of strings.\n");
+				return -1;
+			}
+			std::string hs;
+			((Atom*)eh)->toString(hs);
+			if (reqheaders.size() >= HTTP_MAX_REQ_HEADER_COUNT
+			    || hs.size() > HTTP_MAX_HEADER_LINE) {
+				fprintf(stderr, "http: too many or too long request headers\n");
+				return -1;
+			}
+			std::string norm, herr;
+			if (!HttpCheckHeader(hs, norm, herr)) {
+				fprintf(stderr, "http: %s\n", herr.c_str());
+				return -1;
+			}
+			total += norm.size();
+			if (total > HTTP_MAX_REQ_HEADER_BYTES) {
+				fprintf(stderr, "http: request headers are too large\n");
+				return -1;
+			}
+			reqheaders.push_back(norm);
+			n = n->Cdr();
+		}
+	}
+
+	g = g->Cdr();
+	Node* nbody = g->Car()->Val();
+	if ((rn = FuncArg(cx, nbody, goalscar, module)) <= 0) {
+		syserr("http: failed in the evaluation of BODY.\n");
+		return -1;
+	}
+	if (nbody->kind() != ATOM) {
+		syserr("http: BODY must be a string.\n");
+		return -1;
+	}
+	std::string body;
+	((Atom*)nbody)->toString(body);
+
+	g = g->Cdr();
+	Node* nstatus = g->Car()->Val();
+	if ((rn = FuncArg(cx, nstatus, goalscar, module)) <= 0) {
+		syserr("http: failed in the evaluation of STATUS.\n");
+		return -1;
+	}
+	if (nstatus->kind() != UNDEF) {
+		syserr("http: STATUS must be an unbound variable.\n");
+		return -1;
+	}
+
+	g = g->Cdr();
+	Node* nrheaders = g->Car()->Val();
+	if ((rn = FuncArg(cx, nrheaders, goalscar, module)) <= 0) {
+		syserr("http: failed in the evaluation of RESP-HEADERS.\n");
+		return -1;
+	}
+	if (nrheaders->kind() != UNDEF) {
+		syserr("http: RESP-HEADERS must be an unbound variable.\n");
+		return -1;
+	}
+
+	g = g->Cdr();
+	Node* nrbody = g->Car()->Val();
+	if ((rn = FuncArg(cx, nrbody, goalscar, module)) <= 0) {
+		syserr("http: failed in the evaluation of RESP-BODY.\n");
+		return -1;
+	}
+	if (nrbody->kind() != UNDEF) {
+		syserr("http: RESP-BODY must be an unbound variable.\n");
+		return -1;
+	}
+
+	if (!HttpMethodAllowed(method)) {
+		fprintf(stderr, "http: unsupported method '%s'\n", method.c_str());
+		return -1;
+	}
+	if (method == "HEAD" && !body.empty()) {
+		fprintf(stderr, "http: HEAD request must not have a body\n");
+		return -1;
+	}
+	if (body.size() > HTTP_MAX_REQ_BODY) {
+		fprintf(stderr, "http: request body is too large\n");
+		return -1;
+	}
+	if (body.find('\0') != std::string::npos) {
+		fprintf(stderr, "http: request body contains a NUL byte\n");
+		return -1;
+	}
+
+	std::string host;
+	int port = 443;
+	std::string uerr;
+	if (!HttpParseUrl(url, host, port, uerr)) {
+		fprintf(stderr, "http: %s\n", uerr.c_str());
+		return -1;
+	}
+
+	int access = HttpHostAccess(host, port);
+	if (access == 0) {
+		fprintf(stderr, "http: network access is disabled; set DESCARTES_NET_ALLOW to a comma-separated host allowlist\n");
+		return -1;
+	}
+	if (access == 1) {
+		fprintf(stderr, "http: host '%s' is not allowed by DESCARTES_NET_ALLOW\n", host.c_str());
+		return -1;
+	}
+
+	HttpOutcome outcome;
+	std::string perr;
+	if (!HttpPerform(url, method, reqheaders, body, outcome, perr)) {
+		fprintf(stderr, "http: %s\n", perr.c_str());
+		return -1;
+	}
+
+	Node* hlist = Nil;
+	for (size_t i = 0; i < outcome.headers.size(); i++) {
+		hlist = Append(hlist, MkList(mka(outcome.headers[i].c_str())));
+	}
+
+	Node* env = Nil->Cons(Nil);
+	SetEnv(env, nstatus);
+	((Undef*)nstatus)->Set(mka((long long)outcome.status));
+	SetEnv(env, nrheaders);
+	((Undef*)nrheaders)->Set(hlist);
+	SetEnv(env, nrbody);
+	((Undef*)nrbody)->Set(mka(outcome.body.c_str()));
+
+	PushStack(cx, Nil, Nil, env);
+	return 1;
+}
+#else
+int DoHttp(Context* cx, Node* goalscar, List* module)
+{
+	syserr("http: this predicate is not supported on Windows.\n");
+	return 0;
+}
+#endif
+
+int DoUrlEncode(Context* cx, Node* goalscar, List* module)
+{
+	Node* g = goalscar->Cdr()->Val();
+	if (ListLength(g) != 2) {
+		syserr("usage : <urlencode VAR STRING>\n");
+		return 0;
+	}
+
+	int rn;
+	Node* nvar = g->Car()->Val();
+	if ((rn = FuncArg(cx, nvar, goalscar, module)) <= 0) {
+		syserr("urlencode: failed in the evaluation of the argument.\n");
+		return 0;
+	}
+	if (nvar->kind() != UNDEF) {
+		syserr("usage : <urlencode VAR STRING>\n");
+		return 0;
+	}
+
+	Node* nstr = g->Cdr()->Car()->Val();
+	if ((rn = FuncArg(cx, nstr, goalscar, module)) <= 0) {
+		syserr("urlencode: failed in the evaluation of the argument.\n");
+		return 0;
+	}
+	if (nstr->kind() != ATOM) {
+		syserr("usage : <urlencode VAR STRING>\n");
+		return 0;
+	}
+	std::string s;
+	((Atom*)nstr)->toString(s);
+
+	static const char* hex = "0123456789ABCDEF";
+	std::string enc;
+	for (size_t i = 0; i < s.size(); i++) {
+		unsigned char c = (unsigned char)s[i];
+		if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+		    || (c >= '0' && c <= '9')
+		    || c == '-' || c == '_' || c == '.' || c == '~') {
+			enc += (char)c;
+		} else {
+			enc += '%';
+			enc += hex[c >> 4];
+			enc += hex[c & 15];
+		}
+	}
+
+	Node* env = Nil->Cons(Nil);
+	SetEnv(env, nvar);
+	((Undef*)nvar)->Set(mka(enc.c_str()));
+	PushStack(cx, Nil, Nil, env);
+	return 1;
+}
 
 int DoGetc(Context* cx, Node* goalscar, List* module)
 {

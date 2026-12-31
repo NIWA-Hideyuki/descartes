@@ -935,7 +935,9 @@ int STRINGS()
 
 	tokenPt = 0;
 
-	C();
+	// Read the quoted string without comment stripping:
+	// '//' and '/*' inside a string (e.g. URLs) must be kept as-is.
+	Char = fgetc(RdFp);
 	if ((Char != '\"') && (Char != '\'')) {
 		UnGetChar(Char);
 		return -1;
@@ -944,7 +946,10 @@ int STRINGS()
 //	SetToken(Char);
 
 	for (;;) {
-		C(); 
+		Char = fgetc(RdFp);
+		if (Char == EOF) {
+			ErrorStop("unterminated string ");
+		}
 		if (Char == qt) {
 //			SetToken(Char);
 			SetToken(0);

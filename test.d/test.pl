@@ -221,6 +221,38 @@
  	::sys<writenl test22 comparef "*NG*">
 	;
 
+// test urlencode and http policy checks (no network access needed)
+<test26 urlencode>
+	::sys <urlencode #e "a b&c=d/"> <!>
+	::sys <eq #e "a%20b%26c%3Dd%2F"> <!>
+	::sys<writenl test26 urlencode OK>;
+<test26 urlencode>
+	::sys<writenl test26 urlencode "*NG*">;
+
+<test27 http>
+	::sys <http GET "http://example.com/" () "" #s #h #b> <!>
+	::sys<writenl test27 http "*NG*">;
+<test27 http>
+	::sys<writenl test27 http OK>;
+
+<test28 http>
+	::sys <http GET "https://user:pass@example.com/" () "" #s #h #b> <!>
+	::sys<writenl test28 http "*NG*">;
+<test28 http>
+	::sys<writenl test28 http OK>;
+
+<test29 http>
+	::sys <http GET "https://example.com/" ("Host: evil.example") "" #s #h #b> <!>
+	::sys<writenl test29 http "*NG*">;
+<test29 http>
+	::sys<writenl test29 http OK>;
+
+<test30 http>
+	::sys <http TRACE "https://example.com/" () "" #s #h #b> <!>
+	::sys<writenl test30 http "*NG*">;
+<test30 http>
+	::sys<writenl test30 http OK>;
+
 ?<test1 append>
  <test2 append>
  <test3 reverse>
@@ -245,6 +277,11 @@
  <test20 comparef>
  <test21 compare>
  <test22 comparef>
+ <test26 urlencode>
+ <test27 http>
+ <test28 http>
+ <test29 http>
+ <test30 http>
 ;
 
 

@@ -1,0 +1,16 @@
+/*
+ * HTTPS API access example.
+ *
+ * Set the allowlist environment variable to the host you want to call:
+ *
+ *   $ DESCARTES_NET_ALLOW=api.github.com descartes example/http
+ *
+ * Only https:// URLs are allowed. TLS certificates are always verified and
+ * redirects are not followed. See docj/sysmodule.md for the security rules.
+ */
+
+? ::sys <http GET "https://api.github.com/zen"
+        ("User-Agent: descartes-example")
+        "" #status #headers #body>
+  ::sys <print "status: " #status>
+  ::sys <print "body: " #body>;
