@@ -37,8 +37,10 @@
 #include <wait.h>
 #endif /* __MINGW32__ */
 #endif /* __CYGWIN__ */
-#ifndef __MINGW32__ 
+#ifndef __MINGW32__
 #include <sys/wait.h>
+#else
+#include <process.h>
 #endif /* __MINGW32__ */
 
 
@@ -182,7 +184,6 @@ extern int noteq(Context* cx, Node* n, List* module);
 int Tron();
 int Troff();
 
-#ifndef __CYGWIN__
 #ifndef __MINGW32__ 
 int CmdExec(const char* arg0, const char* arg1)
 {
@@ -220,7 +221,6 @@ int CmdExec(const char* arg0)
 	}
 }
 #endif
-#endif
 
 #ifdef __CYGWIN__
 int FNameCheck(char* buf)
@@ -233,30 +233,12 @@ int FNameCheck(char* buf)
 		    ((c >= 'A') && (c <= 'Z')) ||
 		    ((c >= '0') && (c <= '9')) ||
 		    (c == '.') || (c == '_') || (c == '-') ||
-		    (c == '/') || (c == '\') || (c == ':')) {
+		    (c == '/') || (c == '\\') || (c == ':')) {
 			continue;
 		}
 		return 0;
 	}
 	return 1;
-}
-
-int CmdExec(const char* arg0, const char* arg1)
-{
-	std::string s = arg0;
-	s += " ";
-	s += arg1;
-
-	int r = system(s.c_str());
-	
-	return r == 0;
-}
-
-int CmdExec(const char* arg0)
-{
-	int r = system(arg0);
-
-	return r == 0;
 }
 
 #endif
@@ -272,7 +254,7 @@ int FNameCheck(char* buf)
 		    ((c >= 'A') && (c <= 'Z')) ||
 		    ((c >= '0') && (c <= '9')) ||
 		    (c == '.') || (c == '_') || (c == '-') ||
-		    (c == '/') || (c == '\') || (c == ':')) {
+		    (c == '/') || (c == '\\') || (c == ':')) {
 			continue;
 		}
 		return 0;
@@ -282,19 +264,14 @@ int FNameCheck(char* buf)
 
 int CmdExec(const char* arg0, const char* arg1)
 {
-	std::string s = arg0;
-	s += " ";
-	s += arg1;
+	intptr_t r = _spawnlp(_P_WAIT, arg0, arg0, arg1, (const char*)NULL);
 
-//printf("CmdExec %s \n", s.c_str());
-	int r = system(s.c_str());
-	
 	return r == 0;
 }
 
 int CmdExec(const char* arg0)
 {
-	int r = system(arg0);
+	intptr_t r = _spawnlp(_P_WAIT, arg0, arg0, (const char*)NULL);
 
 	return r == 0;
 }
@@ -1091,6 +1068,11 @@ int Editor(Context* cx, Node* goalscar, List* module)
 	}
 
 #endif
+
+	// a file name starting with '-' would be taken as an editor option
+	if (!sfile.empty() && (sfile[0] == '-')) {
+		sfile = "./" + sfile;
+	}
 
 	if (!CmdExec(editorpath, (char*)sfile.c_str())) {
 		syserr("editor: error : editor could not be execed. \n");

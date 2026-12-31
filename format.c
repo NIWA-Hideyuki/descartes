@@ -107,6 +107,11 @@ int Format(Context* cx, Node* goalscar, List* module)
 	PrecisionStr(inputpattern, inputp, outputpattern);
 	int f = ConversionStr(inputpattern, inputp, outputpattern);
 
+	if ((f == 0) || (inputp != (int)inputpattern.length())) {
+		syserr("% : invalid format pattern. \n");
+		return 0;
+	}
+
 	char* buf = (char*)calloc(MAXPATTERNLEN, 1);
 	if (buf == NULL) {
 		syserr("% : can't get memory. \n");

@@ -277,9 +277,18 @@ void GetLibPath(const char* dlibpath)
 
 }
 
+static std::string	dlibpath_local;
+static int		dlibpath_localset = 0;
+
 void GetLibPath()
 {
-	const char* dlibpath = getenv(DLIBPATH);
+	const char* dlibpath;
+
+	if (dlibpath_localset) {
+		GetLibPath(dlibpath_local.c_str());
+		return;
+	}
+	dlibpath = getenv(DLIBPATH);
 	if (dlibpath == NULL) {
 		dlibpath = ".";
 	}
@@ -991,16 +1000,12 @@ int DlibPath(Context* cx, Node* goalscar, List* module)
 			std::string sdpath;
 			
 			((Atom*)nvar)->toString(sdpath);
-			GetLibPath((char*)sdpath.c_str());
-#ifndef __MINGW32__
-			setenv(DLIBPATH, (char*)sdpath.c_str(), 1);
-#else
-			std::string s;
-			s = DLIBPATH;
-			s = s + "=";
-			s = s + sdpath;
-			putenv((char*)s.c_str());
-#endif
+			// keep the change process-local: do not mutate the
+			// environment (children inherit it) and do not keep
+			// pointers into temporaries (MinGW putenv bug).
+			dlibpath_local = sdpath;
+			dlibpath_localset = 1;
+			GetLibPath(dlibpath_local.c_str());
 			return 1;
 		}
 		syserr("DLIBPATH: argument of args should be a variable or an atom. \n");

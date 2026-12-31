@@ -42,6 +42,7 @@ using namespace std;
 #include <setjmp.h>
 #include <getopt.h>
 #include <signal.h>
+#include <sys/stat.h>
 
 #include <complex>
 
@@ -82,6 +83,44 @@ const char *MESG = NULL;
 int EndFlg = 0;
 
 int resultflg = 1;
+
+static FILE *
+OpenStartRc ()
+{
+  struct stat st;
+
+#ifndef __MINGW32__
+  struct stat dst;
+
+  if (stat (STARTRC, &st) != 0)
+    {
+      return NULL;
+    }
+  if (!S_ISREG (st.st_mode))
+    {
+      return NULL;
+    }
+  if (st.st_uid != geteuid ())
+    {
+      return NULL;
+    }
+  if (st.st_mode & (S_IWGRP | S_IWOTH))
+    {
+      return NULL;
+    }
+  if (stat (".", &dst) != 0)
+    {
+      return NULL;
+    }
+  if (dst.st_mode & (S_IWGRP | S_IWOTH))
+    {
+      return NULL;
+    }
+#else
+  (void) st;
+#endif
+  return fopen (STARTRC, "rb");
+}
 
 void
 opthelp ()
@@ -275,9 +314,12 @@ main (int argc, char **argv)
   char inputrcpath[MAXPATHLEN + 10];
 
   char *homepath = getenv ("HOME");
-  strncpy (inputrcpath, homepath, MAXPATHLEN);
-  strcat (inputrcpath, "/inputrc");
-  setenv ("INPUTRC", inputrcpath, 0);
+  if (homepath != NULL &&
+      strlen (homepath) + strlen ("/inputrc") < sizeof (inputrcpath))
+    {
+      snprintf (inputrcpath, sizeof (inputrcpath), "%s/inputrc", homepath);
+      setenv ("INPUTRC", inputrcpath, 0);
+    }
 #endif
 
 #ifdef __MINGW32__
@@ -313,15 +355,14 @@ main (int argc, char **argv)
 
   int startrcflag = 0;
   char *argstr = NULL;
-  FILE *startrcfd = fopen (STARTRC, "rb");
-  if (startrcfd == NULL)
+  FILE *startrcfp = OpenStartRc ();
+  if (startrcfp == NULL)
     {
       startrcflag = 0;
     }
   else
     {
       startrcflag = 1;
-      fclose (startrcfd);
     }
 
   if (!startrcflag && (argc <= optind))
@@ -342,6 +383,11 @@ main (int argc, char **argv)
       if (argc > optind)
 	{
 	  startrcflag = 0;
+	  if (startrcfp != NULL)
+	    {
+	      fclose (startrcfp);
+	      startrcfp = NULL;
+	    }
 	}
 
       char *dargv1;
@@ -367,7 +413,12 @@ main (int argc, char **argv)
       free (dargv1);
       free (bargv1);
 
-      if (dircur && shortarg)
+      if (startrcflag)
+	{
+	  RdFp = startrcfp;
+	  startrcfp = NULL;
+	}
+      else if (dircur && shortarg)
 	{
 	  Node *nd;
 	  RdFp = NULL;

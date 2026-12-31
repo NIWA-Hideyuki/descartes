@@ -30,6 +30,57 @@ using namespace std;
 
 #include "nwcc.h"
 #include "nwcclex.h"
+
+static const char*
+SafeTok (const char* s)
+{
+  size_t n = strlen (s);
+  size_t i, bs = 0;
+
+  for (i = 0; i < n; i++)
+    {
+      unsigned char c = (unsigned char) s[i];
+      if ((c == '"') || (c == '\n') || (c == '\r'))
+	{
+	  ErrorStop ("token cannot be emitted into generated C");
+	}
+    }
+  while ((bs < n) && (s[n - 1 - bs] == '\\'))
+    {
+      bs++;
+    }
+  if ((bs % 2) == 1)
+    {
+      ErrorStop ("token ends with an unescaped backslash");
+    }
+  return s;
+}
+
+static const char*
+SafeIdent (const char* s)
+{
+  size_t i;
+
+  if (!((s[0] == '_') ||
+	((s[0] >= 'a') && (s[0] <= 'z')) ||
+	((s[0] >= 'A') && (s[0] <= 'Z'))))
+    {
+      ErrorStop ("invalid identifier in grammar");
+    }
+  for (i = 1; s[i] != 0; i++)
+    {
+      char c = s[i];
+      if (!((c == '_') ||
+	    ((c >= 'a') && (c <= 'z')) ||
+	    ((c >= 'A') && (c <= 'Z')) ||
+	    ((c >= '0') && (c <= '9'))))
+	{
+	  ErrorStop ("invalid identifier in grammar");
+	}
+    }
+  return s;
+}
+
 const char *InputSuffix = "n";
 const char *OutputSuffix = "c";
 int
@@ -96,7 +147,7 @@ Nwcc ()
 	    }
 	  if (ErrorFlg)
 	    ErrorStop (MESG);
-	  fprintf (pr, "const char* InputSuffix=\"%s\";\n", TOKEN);
+	  fprintf (pr, "const char* InputSuffix=\"%s\";\n", SafeTok (TOKEN));
 	  ErrorFlg = COMP (",");
 	  MESG = "\",\" is missing ";
 	  if (ErrorFlg)
@@ -112,7 +163,7 @@ Nwcc ()
 	    }
 	  if (ErrorFlg)
 	    ErrorStop (MESG);
-	  fprintf (pr, "const char* OutputSuffix=\"%s\";\n", TOKEN);
+	  fprintf (pr, "const char* OutputSuffix=\"%s\";\n", SafeTok (TOKEN));
 	  ErrorFlg = COMP (";");
 	  MESG = "\";\" is missing ";
 	  if (ErrorFlg)
@@ -182,8 +233,8 @@ Nwcc ()
 	  MESG = NULL;
 	  if (ErrorFlg)
 	    ErrorStop (MESG);
-	  fprintf (pr, "int %s(void);\n", TOKEN);
-	  fprintf (pr, "ErrorFlg=%s();\n", TOKEN);
+	  fprintf (pr, "int %s(void);\n", SafeIdent (TOKEN));
+	  fprintf (pr, "ErrorFlg=%s();\n", SafeIdent (TOKEN));
 	  fprintf (pr, "if(ErrorFlg) ErrorStop(MESG);\n");
 	  fprintf (pr, "return 0;\n");
 	  fprintf (pr, "}\n\n");
@@ -256,7 +307,7 @@ Expression ()
     {
       
       {
-	fprintf (pr, "int %s(void)\n", TOKEN);
+	fprintf (pr, "int %s(void)\n", SafeIdent (TOKEN));
 	fprintf (pr, "{\n");
 	ErrorFlg = COMP ("=");
 	MESG = "\"=\" is missing ";
@@ -335,7 +386,7 @@ ErrMESG ()
 	}
       if (ErrorFlg)
 	ErrorStop (MESG);
-      fprintf (pr, "MESG=\"%s\";\n", TOKEN);
+      fprintf (pr, "MESG=\"%s\";\n", SafeTok (TOKEN));
     }
   return ErrorFlg;
 }
@@ -554,7 +605,7 @@ Factor ()
 		}
 	      if (ErrorFlg)
 		ErrorStop (MESG);
-	      fprintf (pr, "UNTIL(\"%s\");\n", TOKEN);
+	      fprintf (pr, "UNTIL(\"%s\");\n", SafeTok (TOKEN));
 	      ErrorFlg = COMP (")");
 	      MESG = "\")\" is missing ";
 	      if (ErrorFlg)
@@ -587,7 +638,7 @@ Factor ()
 		    }
 		  if (ErrorFlg)
 		    ErrorStop (MESG);
-		  fprintf (pr, "SKIP(\"%s\");\n", TOKEN);
+		  fprintf (pr, "SKIP(\"%s\");\n", SafeTok (TOKEN));
 		  ErrorFlg = COMP (")");
 		  MESG = "\")\" is missing ";
 		  if (ErrorFlg)
@@ -621,7 +672,7 @@ Factor ()
 		    }
 		  if (ErrorFlg)
 		    ErrorStop (MESG);
-		  fprintf (pr, "ErrorFlg = CHECK(\"%s\");\n", TOKEN);
+		  fprintf (pr, "ErrorFlg = CHECK(\"%s\");\n", SafeTok (TOKEN));
 		  ErrorFlg = COMP (")");
 		  MESG = "\")\" is missing ";
 		  if (ErrorFlg)
@@ -647,9 +698,9 @@ Factor ()
 		      FilePointResume (tellsave);
 		      return ErrorFlg;
 		    }
-		  fprintf (pr, "int %s(void);\n", TOKEN);
-		  fprintf (pr, "ErrorFlg = %s();\n", TOKEN);
-		  fprintf (pr, "MESG=\"%s is missing \";\n", TOKEN);
+		  fprintf (pr, "int %s(void);\n", SafeIdent (TOKEN));
+		  fprintf (pr, "ErrorFlg = %s();\n", SafeIdent (TOKEN));
+		  fprintf (pr, "MESG=\"%s is missing \";\n", SafeTok (TOKEN));
 		  fprintf (pr, "if (ErrorFlg) {\n");
 		  
 		  do
@@ -699,8 +750,8 @@ Factor ()
 		}
 	      if (!ErrorFlg)
 		{
-		  fprintf (pr, "ErrorFlg = COMP(\"%s\");\n", TOKEN);
-		  fprintf (pr, "MESG=\"\\\"%s\\\" is missing \";\n", TOKEN);
+		  fprintf (pr, "ErrorFlg = COMP(\"%s\");\n", SafeTok (TOKEN));
+		  fprintf (pr, "MESG=\"\\\"%s\\\" is missing \";\n", SafeTok (TOKEN));
 		  fprintf (pr, "if (ErrorFlg) {\n");
 		  
 		  do
@@ -932,7 +983,7 @@ loop ()
 			  if (!ErrorFlg)
 			    {
 			      fprintf (pr, "if (NOT(\"%s\")) break;\n",
-					 TOKEN);
+					 SafeTok (TOKEN));
 			    }
 			  if (!ErrorFlg)
 			    nloop++;
