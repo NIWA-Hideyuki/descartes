@@ -630,14 +630,16 @@ REQUEST is a list of (key value) pairs (the same shape as a `<json>` object, so 
 
 Limits and behaviour:
 
-- Header block up to 16KiB, 100 headers (431 if exceeded), target up to 8192 bytes, body up to 1MiB (413 if exceeded)
+- Header block including the request line up to 16KiB, 100 headers (431 if exceeded), target up to 8192 bytes, body up to 1MiB (413 if exceeded)
+- Only origin-form targets starting with "/" are accepted (except "*" in "OPTIONS *"); other forms or targets containing control characters or spaces return 400
 - Only Content-Length bodies are supported: any Transfer-Encoding returns 501 (also when Content-Length is present); conflicting Content-Length values return 400
-- HTTP/1.1 requires a Host header
+- HTTP/1.1 requires a Host header; control characters in header values and invalid header names/characters return 400; repeated header names are kept in order in headers (not merged)
+- If Content-Length is present, the body is read for methods other than POST/PUT too
 - Methods: GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS only (others return 405 with an Allow header)
 - Expect: 100-continue is supported; any other Expect value returns 417; folded header lines are rejected (400)
 - When the handler returns 204 or 304, no body is sent and no Content-Length is added (a handler body is discarded)
 - The response status line is always HTTP/1.1, even for HTTP/1.0 requests
-- Reading a request and writing a response each time out after 10 seconds (read timeout returns 408)
+- Reading a request and writing a response each time out after 10 seconds (read timeout returns 408). These are I/O limits only: handler execution time is not limited (since connections are handled sequentially, a long-blocking handler stalls the whole server)
 - Connections are handled one at a time (no parallelism)
 - If the handler fails or returns an invalid response, 500 Internal Server Error is sent and the reason is printed to standard error. A syserr error inside the handler (e.g. an argument usage error) is not turned into 500; it aborts the query as usual in descartes
 - HTTPS is not supported; terminate TLS with nginx/Caddy in front

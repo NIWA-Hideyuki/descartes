@@ -5,7 +5,8 @@
  *   open http://127.0.0.1:8081/  in a browser, or:
  *   $ curl 'http://127.0.0.1:8081/greet?name=descartes%20taro'
  *
- * Parses ?name=VALUE with <split> and <urldecode>, and builds HTML
+ * Parses ?name=VALUE with <split>, converts '+' to a space (browser
+ * form encoding) and percent-decodes with <urldecode>, then builds HTML
  * with <concat>. Press Ctrl-C to stop. See docj/sysmodule.md for the
  * <httpd> request/response format.
  */
@@ -20,9 +21,10 @@
     |
       <is #path "/greet">
       ::sys <split #parts #query "=">
-      ::sys <car #key #parts>
-      ::sys <cadr #raw #parts>
-      ::sys <urldecode #name #raw>
+      <is #parts (#key #raw)>
+      <is #key "name">
+      ::sys <gsub "[+]" #raw " " #raw2>
+      ::sys <urldecode #name #raw2>
       ::sys <concat #html ("<!doctype html><title>hello</title><p>Hello, " #name "!</p>")>
       <is #res (200 ("Content-Type: text/html; charset=utf-8") #html)>
     |
