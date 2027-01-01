@@ -4,6 +4,7 @@ import base64
 import hashlib
 import os
 import random
+import re
 import shutil
 import signal
 import socket
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _default_descartes = os.path.join(HERE, "..", "descartes")
@@ -106,11 +108,15 @@ def wait_port(port, timeout=10, host="127.0.0.1"):
     return False
 
 
-def start(prog):
+def start(prog, args=None, new_group=True):
     kwargs = {}
-    if os.name == "nt":
+    if os.name == "nt" and new_group:
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-    return subprocess.Popen([DESCARTES, prog], cwd=HERE, stdout=subprocess.PIPE,
+    cmd = [DESCARTES]
+    if args:
+        cmd.extend(args)
+    cmd.append(prog)
+    return subprocess.Popen(cmd, cwd=HERE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, **kwargs)
 
 
@@ -306,6 +312,15 @@ def main():
             out = raw(port, b"POST /echo?x=1 HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc")
             check("POST /echo", out.startswith(b"HTTP/1.1 201 ") and out.endswith(b"POST /echo?x=1 abc"), out[:120])
 
+            # 1MiB default max-body boundary
+            big = b"a" * (1024 * 1024)
+            out = raw(port, b"POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 1048576\r\n\r\n" + big, timeout=20)
+            check("1MiB body accepted", out.startswith(b"HTTP/1.1 201 ")
+                  and b"Content-Length: 1048588" in out
+                  and out.endswith(big[-16:]), (out[:80], len(out)))
+            out = raw(port, b"POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 1048577\r\n\r\n")
+            check("1MiB+1 rejected", out.startswith(b"HTTP/1.1 413 "), out[:80])
+
             out = raw(port, b"GET /missing HTTP/1.1\r\nHost: x\r\n\r\n")
             check("404", out.startswith(b"HTTP/1.1 404 ") and out.endswith(b"not found"), out[:100])
 
@@ -437,6 +452,19 @@ def main():
             out = raw(port, b"GET /hello HTTP/1.1\r\nHost: x\r\n\r\n")
             check("server alive after fuzz",
                   out.startswith(b"HTTP/1.1 200 ") and out.endswith(b"hello"), out[:80])
+
+            # default read timeout is 10 seconds
+            s = socket.create_connection(("127.0.0.1", port), timeout=15)
+            try:
+                s.sendall(b"GET /hello HTTP/1.1\r\nHost: x\r\n")
+                t0 = time.time()
+                st, hd, body = read_response(s, timeout=14)
+                dt = time.time() - t0
+                check("default 10s read timeout -> 408",
+                      st.startswith(b"HTTP/1.1 408 ") and 8.5 < dt < 12.5,
+                      (st, round(dt, 2)))
+            finally:
+                s.close()
         finally:
             stop(srv)
         if os.name != "nt":
@@ -505,6 +533,21 @@ def main():
                 check("read timeout -> 408", st.startswith(b"HTTP/1.1 408 ") and dt < 3.0, (st, round(dt, 2)))
             finally:
                 s.close()
+
+            # a slow partial client stalls the sequential server until timeout
+            sa = socket.create_connection(("127.0.0.1", port3), timeout=5)
+            try:
+                sa.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n")
+                time.sleep(0.1)
+                t0 = time.time()
+                out = raw(port3, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+                dt = time.time() - t0
+                check("slow client delays sequential server",
+                      dt > 0.6 and out.startswith(b"HTTP/1.1 200 "), round(dt, 2))
+                st_a, _, _ = read_response(sa, timeout=4)
+                check("slow partial client gets 408", st_a.startswith(b"HTTP/1.1 408 "), st_a)
+            finally:
+                sa.close()
         finally:
             pass
         if os.name == "nt":
@@ -569,7 +612,9 @@ def main():
         lines = []
         if os.path.exists(logpath9):
             lines = open(logpath9, "rb").read().decode("latin1").splitlines()
-        check("access log lines", len(lines) == 2
+        ts_ok = all(re.search(r"\[\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4}\]", ln)
+                    for ln in lines)
+        check("access log lines", len(lines) == 2 and ts_ok
               and '"GET /a HTTP/1.1" 200 3 ' in lines[0]
               and '"GET /b HTTP/1.1" 200 3 ' in lines[1], lines)
 
@@ -648,9 +693,11 @@ def main():
             if os.path.islink(os.path.join(webroot, "link.txt")):
                 out = raw(port7, b"GET /link.txt HTTP/1.1\r\nHost: x\r\n\r\n")
                 check("static symlink escape", out.startswith(b"HTTP/1.1 403 "), out[:80])
+            else:
+                print("httpd_test: symlink could not be created, skipping symlink escape")
             out = raw(port7, b"GET /bin.dat HTTP/1.1\r\nHost: x\r\n\r\n")
             check("static binary rejected", out.startswith(b"HTTP/1.1 415 "), out[:80])
-            if os.name == "nt" and not os.path.islink(os.path.join(webroot, "link.txt")):
+            if os.name == "nt":
                 odir = os.path.join(tmp, "outside_dir")
                 os.makedirs(odir)
                 with open(os.path.join(odir, "secret.txt"), "w", newline="\n") as f:
@@ -665,6 +712,79 @@ def main():
                     print("httpd_test: junction creation failed, skipping (%r)" % rj.stderr[:80])
         finally:
             stop(srv7)
+
+        if os.name == "nt":
+            # Windows: Japanese + space paths (default SJIS and -u UTF-8)
+            udir = os.path.join(tmp, "日本語 テスト")
+            os.makedirs(udir)
+            with open(os.path.join(udir, "index.html"), "w", encoding="utf-8", newline="\n") as f:
+                f.write("<h1>unicode space ok</h1>")
+            with open(os.path.join(udir, "日本 語.txt"), "w", encoding="utf-8", newline="\n") as f:
+                f.write("jp file")
+            utpl = ('<sf #req #res>\n'
+                    '    ::sys <jsonpath #path #req ("path")>\n'
+                    '    ::sys <staticfile #res "%s" #path>;\n'
+                    '? ::sys <httpd %d 0 sf (("bind" "127.0.0.1"))>;\n')
+            portu1 = free_port()
+            progu1 = os.path.join(tmp, "uni_sjis.car")
+            with open(progu1, "w", encoding="cp932", newline="\n") as f:
+                f.write(utpl % (udir, portu1))
+            srvs = start(progu1)
+            try:
+                check("unicode path server starts (SJIS)", wait_port(portu1))
+                out = raw(portu1, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+                check("unicode+space root (SJIS)", out.startswith(b"HTTP/1.1 200 ")
+                      and out.endswith(b"<h1>unicode space ok</h1>"), out[:160])
+                out = raw(portu1, b"GET /" + urllib.parse.quote("日本 語.txt").encode()
+                          + b" HTTP/1.1\r\nHost: x\r\n\r\n")
+                check("unicode file URL (SJIS)", out.startswith(b"HTTP/1.1 200 ")
+                      and out.endswith(b"jp file"), out[:160])
+            finally:
+                stop(srvs)
+            portu2 = free_port()
+            progu2 = os.path.join(tmp, "uni_utf8.car")
+            with open(progu2, "w", encoding="utf-8", newline="\n") as f:
+                f.write(utpl % (udir, portu2))
+            srvs = start(progu2, args=["-u"])
+            try:
+                check("unicode path server starts (UTF-8)", wait_port(portu2))
+                out = raw(portu2, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+                check("unicode+space root (UTF-8)", out.startswith(b"HTTP/1.1 200 ")
+                      and out.endswith(b"<h1>unicode space ok</h1>"), out[:160])
+            finally:
+                stop(srvs)
+            # default SJIS console output (no -u) is CP932
+            psjis = os.path.join(tmp, "sjis_out.car")
+            with open(psjis, "w", encoding="cp932", newline="\n") as f:
+                f.write('? ::sys <writenl "日本語 テスト">;\n')
+            r = subprocess.run([DESCARTES, psjis], cwd=HERE, capture_output=True, timeout=10)
+            check("default SJIS output", "日本語 テスト".encode("cp932") in r.stdout, r.stdout[:60])
+
+            # real console Ctrl-C graceful shutdown
+            if hasattr(signal, "CTRL_C_EVENT"):
+                import ctypes
+                portc = free_port()
+                progc = os.path.join(tmp, "ctrlc.car")
+                with open(progc, "w", newline="\n") as f:
+                    f.write('<h #req #res> <is #res (200 () "x")>;\n'
+                            '? ::sys <httpd %d 0 h (("bind" "127.0.0.1"))>;\n' % portc)
+                srvc = start(progc, new_group=False)
+                try:
+                    check("ctrl-c server starts", wait_port(portc))
+                    k32 = ctypes.windll.kernel32
+                    k32.SetConsoleCtrlHandler(None, True)
+                    try:
+                        okc = k32.GenerateConsoleCtrlEvent(0, 0)
+                        if okc == 0:
+                            print("httpd_test: GenerateConsoleCtrlEvent failed, skipping Ctrl-C")
+                        else:
+                            srvc.wait(timeout=5)
+                            check("console Ctrl-C graceful",
+                                  srvc.returncode == 0 and port_closed(portc), srvc.returncode)
+                    finally:
+                        k32.SetConsoleCtrlHandler(None, False)
+                finally:
+                    stop(srvc)
 
         # TLS server (uses the embedded test certificate; skipped when libssl is unavailable)
         cert = os.path.join(tmp, "cert.pem")
@@ -716,6 +836,33 @@ def main():
                 else:
                     check("TLS request", out.startswith(b"HTTP/1.1 200 ")
                           and out.endswith(b"tls-hello"), out[:100])
+                # hostname/CA verification using the embedded certificate
+                ctxv = ssl.create_default_context(cafile=cert)
+                outv = b""
+                lastv = None
+                for _ in range(20):
+                    try:
+                        rsv = socket.create_connection(("127.0.0.1", port8), timeout=5)
+                        ssv = ctxv.wrap_socket(rsv, server_hostname="localhost")
+                        ssv.sendall(b"GET /hello HTTP/1.1\r\nHost: localhost\r\n"
+                                    b"Connection: close\r\n\r\n")
+                        outv = b""
+                        while True:
+                            b = ssv.recv(4096)
+                            if not b:
+                                break
+                            outv += b
+                        ssv.close()
+                        lastv = None
+                        break
+                    except OSError as e:
+                        lastv = e
+                        time.sleep(0.1)
+                if lastv is not None:
+                    check("TLS verified request", False, repr(lastv))
+                else:
+                    check("TLS verified request", outv.startswith(b"HTTP/1.1 200 ")
+                          and outv.endswith(b"tls-hello"), outv[:100])
         finally:
             stop(srv8)
 

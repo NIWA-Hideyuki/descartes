@@ -270,6 +270,14 @@ main (int argc, char **argv)
 #ifdef __CYGWIN__
   code = "UTF8";
 #endif
+#ifdef __MINGW32__
+  extern std::string code;
+#ifdef MINGW_UTF8
+  code = "UTF8";
+#else
+  code = "SJIS";
+#endif
+#endif
 
   while (1)
     {
@@ -335,12 +343,6 @@ main (int argc, char **argv)
 
 #ifdef __MINGW32__
   extern std::string code;
-
-#ifdef MINGW_UTF8
-  code = "UTF8";
-#else
-  code = "SJIS";
-#endif
 
   struct timeval tv;
   gettimeofday (&tv, NULL);

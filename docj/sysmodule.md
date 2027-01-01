@@ -736,7 +736,7 @@ ROOT ディレクトリの下で PATH に対応するファイルを読み、レ
 - 成功: 200、Content-Type（拡張子から判定: html/css/js/json/txt/xml/svg/png/jpg/gif/ico/webp/wasm/pdf、その他は application/octet-stream）、`X-Content-Type-Options: nosniff`、ファイル内容
 - 見つからない: 404　/　ROOT 外・権限なし: 403　/　16MiB 超: 413
 - NUL バイトを含むファイル（バイナリ）は文字列アトムで扱えないため 415 を返します
-- Windows でも動作します（GetFinalPathNameByHandleA でシンボリックリンク等を解決して root 外を拒否）
+- Windows でも動作します（GetFinalPathNameByHandleW でシンボリックリンク/junction を解決して root 外を拒否）。ROOT は日本語や空白を含むパスに対応し、-u 指定時は UTF-8、既定では SJIS のプログラム内パスとして扱います。URL のパスは UTF-8 として解決します。
 
 ### `::sys <cookieparse 変数 文字列>`
 

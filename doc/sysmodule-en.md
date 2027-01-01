@@ -728,7 +728,7 @@ Reads the file under ROOT addressed by PATH and unifies VAR with the response te
 - Success: 200 with Content-Type from the extension (html/css/js/json/txt/xml/svg/png/jpg/gif/ico/webp/wasm/pdf, otherwise application/octet-stream), `X-Content-Type-Options: nosniff`, and the file body
 - Missing file: 404 / outside ROOT or unreadable: 403 / larger than 16MiB: 413
 - Files containing NUL bytes (binary) cannot be represented as string atoms and return 415
-- Works on Windows too (symlinks and junctions are resolved with GetFinalPathNameByHandleA and escapes outside ROOT return 403)
+- Works on Windows too (symlinks and junctions are resolved with GetFinalPathNameByHandleW and escapes outside ROOT return 403). ROOT may contain Japanese or spaces and is interpreted using the program encoding (-u UTF-8 or the default SJIS); URL paths are decoded as UTF-8.
 
 ### `::sys <cookieparse VAR STRING>`
 

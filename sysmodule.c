@@ -6173,48 +6173,90 @@ int DoStaticFile(Context* cx, Node* goalscar, List* module)
 }
 
 #else
-static std::string HttpWinFullPath(const std::string& p)
+static std::wstring HttpWinWidenRaw(const std::string& s, UINT cp)
 {
-    char buf[4096];
-    DWORD n = GetFullPathNameA(p.c_str(), (DWORD)sizeof(buf), buf, NULL);
-    if (n == 0 || n >= sizeof(buf)) {
-        return "";
+    if (s.empty()) {
+        return std::wstring();
     }
-    return std::string(buf);
+    int n = MultiByteToWideChar(cp, 0, s.c_str(), (int)s.size(), NULL, 0);
+    if (n <= 0) {
+        return std::wstring();
+    }
+    std::wstring w(n, L'\0');
+    MultiByteToWideChar(cp, 0, s.c_str(), (int)s.size(), &w[0], n);
+    return w;
 }
 
-static std::string HttpWinFinalPath(const std::string& p, bool isdir)
+static std::wstring HttpWinWidenCode(const std::string& s)
 {
-    HANDLE h = CreateFileA(p.c_str(), 0,
+    extern std::string code;
+    UINT cp = (code == "UTF8") ? CP_UTF8 : CP_ACP;
+    std::wstring w = HttpWinWidenRaw(s, cp);
+    if (w.empty() && !s.empty()) {
+        w = HttpWinWidenRaw(s, (cp == CP_UTF8) ? CP_ACP : CP_UTF8);
+    }
+    return w;
+}
+
+static std::string HttpWinNarrowUtf8(const std::wstring& w)
+{
+    if (w.empty()) {
+        return "";
+    }
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(),
+                                NULL, 0, NULL, NULL);
+    if (n <= 0) {
+        return "";
+    }
+    std::string s(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &s[0], n,
+                        NULL, NULL);
+    return s;
+}
+
+static std::wstring HttpWinFullPathW(const std::wstring& p)
+{
+    wchar_t buf[4096];
+    DWORD n = GetFullPathNameW(p.c_str(),
+        (DWORD)(sizeof(buf) / sizeof(buf[0])), buf, NULL);
+    if (n == 0 || n >= sizeof(buf) / sizeof(buf[0])) {
+        return std::wstring();
+    }
+    return std::wstring(buf, n);
+}
+
+static std::wstring HttpWinFinalPathW(const std::wstring& p, bool isdir)
+{
+    HANDLE h = CreateFileW(p.c_str(), 0,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
         OPEN_EXISTING, isdir ? FILE_FLAG_BACKUP_SEMANTICS : 0, NULL);
     if (h == INVALID_HANDLE_VALUE) {
-        return "";
+        return std::wstring();
     }
-    char buf[4096];
-    DWORD n = GetFinalPathNameByHandleA(h, buf, (DWORD)sizeof(buf),
-                                        FILE_NAME_NORMALIZED);
+    wchar_t buf[4096];
+    DWORD n = GetFinalPathNameByHandleW(h, buf,
+        (DWORD)(sizeof(buf) / sizeof(buf[0])), FILE_NAME_NORMALIZED);
     CloseHandle(h);
-    if (n == 0 || n >= sizeof(buf)) {
-        return "";
+    if (n == 0 || n >= sizeof(buf) / sizeof(buf[0])) {
+        return std::wstring();
     }
-    std::string s = buf;
-    if (s.compare(0, 4, "\\\\?\\") == 0) {
+    std::wstring s(buf, n);
+    if (s.compare(0, 4, L"\\\\?\\") == 0) {
         s = s.substr(4);
     }
     return s;
 }
 
-static bool HttpWinInside(const std::string& root, const std::string& path)
+static bool HttpWinInsideW(const std::wstring& root, const std::wstring& path)
 {
     if (root.empty() || path.size() <= root.size()) {
         return false;
     }
-    if (_strnicmp(root.c_str(), path.c_str(), root.size()) != 0) {
+    if (_wcsnicmp(root.c_str(), path.c_str(), root.size()) != 0) {
         return false;
     }
-    char c = path[root.size()];
-    return c == '\\' || c == '/';
+    wchar_t c = path[root.size()];
+    return c == L'\\' || c == L'/';
 }
 
 int DoStaticFile(Context* cx, Node* goalscar, List* module)
@@ -6258,7 +6300,7 @@ int DoStaticFile(Context* cx, Node* goalscar, List* module)
         result = HttpStaticResp(403, "text/plain; charset=utf-8", "Forbidden");
     }
     if (result == NULL) {
-        std::vector<std::string> parts;
+        std::vector<std::wstring> parts;
         bool bad = false;
         size_t p = 0;
         while (p <= dec.size()) {
@@ -6270,7 +6312,13 @@ int DoStaticFile(Context* cx, Node* goalscar, List* module)
                     bad = true;
                     break;
                 }
-                parts.push_back(comp);
+                std::wstring wcomp = HttpWinWidenRaw(comp, CP_UTF8);
+                if (wcomp.empty()) {
+                    wcomp = HttpWinWidenRaw(comp, CP_ACP);
+                }
+                if (!wcomp.empty()) {
+                    parts.push_back(wcomp);
+                }
             }
             if (e == std::string::npos) break;
             p = e + 1;
@@ -6278,39 +6326,40 @@ int DoStaticFile(Context* cx, Node* goalscar, List* module)
         if (bad) {
             result = HttpStaticResp(403, "text/plain; charset=utf-8", "Forbidden");
         } else {
-            std::string rel;
+            std::wstring rel;
             for (size_t i = 0; i < parts.size(); i++) {
-                if (!rel.empty()) rel += '\\';
+                if (!rel.empty()) rel += L'\\';
                 rel += parts[i];
             }
-            if (rel.empty()) rel = "index.html";
-            std::string rootfull = HttpWinFullPath(root);
-            DWORD rootattr = (rootfull.empty()) ? INVALID_FILE_ATTRIBUTES
-                                                : GetFileAttributesA(rootfull.c_str());
+            if (rel.empty()) rel = L"index.html";
+            std::wstring rootw = HttpWinWidenCode(root);
+            std::wstring rootfull = HttpWinFullPathW(rootw);
+            DWORD rootattr = rootfull.empty() ? INVALID_FILE_ATTRIBUTES
+                                              : GetFileAttributesW(rootfull.c_str());
             if (rootfull.empty() || rootattr == INVALID_FILE_ATTRIBUTES
                 || !(rootattr & FILE_ATTRIBUTE_DIRECTORY)) {
                 result = HttpStaticResp(404, "text/plain; charset=utf-8", "Not Found");
             } else {
-                std::string rootfinal = HttpWinFinalPath(rootfull, true);
-                std::string full = rootfull + "\\" + rel;
-                DWORD attr = GetFileAttributesA(full.c_str());
+                std::wstring rootfinal = HttpWinFinalPathW(rootfull, true);
+                std::wstring full = rootfull + L"\\" + rel;
+                DWORD attr = GetFileAttributesW(full.c_str());
                 if (attr != INVALID_FILE_ATTRIBUTES
                     && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
-                    full += "\\index.html";
-                    attr = GetFileAttributesA(full.c_str());
+                    full += L"\\index.html";
+                    attr = GetFileAttributesW(full.c_str());
                 }
                 if (attr == INVALID_FILE_ATTRIBUTES) {
                     result = HttpStaticResp(404, "text/plain; charset=utf-8", "Not Found");
                 } else if (attr & FILE_ATTRIBUTE_DIRECTORY) {
                     result = HttpStaticResp(404, "text/plain; charset=utf-8", "Not Found");
                 } else {
-                    std::string canon = HttpWinFullPath(full);
-                    std::string finalpath = HttpWinFinalPath(canon, false);
+                    std::wstring canon = HttpWinFullPathW(full);
+                    std::wstring finalpath = HttpWinFinalPathW(canon, false);
                     if (rootfinal.empty() || finalpath.empty()
-                        || !HttpWinInside(rootfinal, finalpath)) {
+                        || !HttpWinInsideW(rootfinal, finalpath)) {
                         result = HttpStaticResp(403, "text/plain; charset=utf-8", "Forbidden");
                     } else {
-                        HANDLE h = CreateFileA(finalpath.c_str(), GENERIC_READ,
+                        HANDLE h = CreateFileW(finalpath.c_str(), GENERIC_READ,
                             FILE_SHARE_READ, NULL, OPEN_EXISTING,
                             FILE_ATTRIBUTE_NORMAL, NULL);
                         if (h == INVALID_HANDLE_VALUE) {
@@ -6347,7 +6396,8 @@ int DoStaticFile(Context* cx, Node* goalscar, List* module)
                                     result = HttpStaticResp(415, "text/plain; charset=utf-8",
                                         "Unsupported Media Type (contains NUL)");
                                 } else {
-                                    result = HttpStaticResp(200, HttpMimeType(finalpath), body);
+                                    std::string finalutf8 = HttpWinNarrowUtf8(finalpath);
+                                    result = HttpStaticResp(200, HttpMimeType(finalutf8), body);
                                 }
                             }
                         }
@@ -6363,6 +6413,7 @@ int DoStaticFile(Context* cx, Node* goalscar, List* module)
     PushStack(cx, Nil, Nil, env);
     return 1;
 }
+
 #endif
 
 int DoCookieParse(Context* cx, Node* goalscar, List* module)
