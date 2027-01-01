@@ -339,6 +339,23 @@
 <test38 jsonpath>
 	::sys<writenl test38 jsonpath OK>;
 
+<test39 urldecode>
+	::sys <urldecode #d "a%20b%26c%3Dd%2F"> <!>
+	::sys <eq #d "a b&c=d/"> <!>
+	::sys <urldecode #d2 "100% %zz %2"> <!>
+	::sys <eq #d2 "100% %zz %2"> <!>
+	::sys <urldecode #d3 "%E3%81%82"> <!>
+	::sys <eq #d3 "あ"> <!>
+	::sys<writenl test39 urldecode OK>;
+<test39 urldecode>
+	::sys<writenl test39 urldecode "*NG*">;
+
+<test40 urldecode>
+	::sys <urldecode #d "a%00b"> <!>
+	::sys<writenl test40 urldecode "*NG*">;
+<test40 urldecode>
+	::sys<writenl test40 urldecode OK>;
+
 ?<test1 append>
  <test2 append>
  <test3 reverse>
@@ -376,6 +393,8 @@
  <test36 json>
  <test37 json>
  <test38 jsonpath>
+ <test39 urldecode>
+ <test40 urldecode>
 ;
 
 

@@ -605,9 +605,66 @@ For security, the following restrictions apply.
 - Response headers are returned as a list of "Name: value" strings without the status line (folded lines are joined with a space).
 - On failure the predicate returns unknown and the reason is printed to standard error. Not supported on Windows.
 
+### `::sys <httpd PORT MAX-REQUESTS HANDLER>`
+
+Starts an HTTP server listening on 0.0.0.0:PORT (IPv4). Each connection carries one HTTP/1.0 or HTTP/1.1 request; the connection is closed after the response (Connection: close).
+
+MAX-REQUESTS is the number of requests to which a response is sent (error responses count; connections closed without sending anything do not). With 0 the server runs until SIGINT (Ctrl-C) and then returns true; with 1 or more it returns true after serving that many requests.
+
+HANDLER is an atom naming a predicate. For each request the server calls `<HANDLER REQUEST RESPONSE>`. The handler must unify RESPONSE with `(STATUS HEADERS BODY)`:
+
+- STATUS: a number from 200 to 599
+- HEADERS: a list of "Name: value" strings; `()` means no headers. Content-Length, Transfer-Encoding and Connection cannot be set (the server sets them)
+- BODY: a string (no NUL bytes)
+
+REQUEST is a list of (key value) pairs (the same shape as a `<json>` object, so `<jsonpath>` and `<findlist>` work on it):
+
+- "method": the request method
+- "target": the request target (e.g. "/echo?x=1")
+- "path": the path without the query
+- "query": everything after `?` (not decoded)
+- "version": "HTTP/1.1" or "HTTP/1.0"
+- "headers": list of `((name value) ...)` pairs (names lowercased, values trimmed)
+- "body": the request body
+- "remote": the client IPv4 address
+
+Limits and behaviour:
+
+- Header block up to 16KiB, 100 headers (431 if exceeded), target up to 8192 bytes, body up to 1MiB (413 if exceeded)
+- Only Content-Length bodies are supported (Transfer-Encoding returns 501); conflicting Content-Length values return 400
+- HTTP/1.1 requires a Host header
+- Methods: GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS only (others return 405 with an Allow header)
+- Expect: 100-continue is supported; folded header lines are rejected (400)
+- Reading a request and writing a response each time out after 10 seconds (read timeout returns 408)
+- Connections are handled one at a time (no parallelism)
+- If the handler fails or returns an invalid response, 500 Internal Server Error is sent and the reason is printed to standard error
+- HTTPS is not supported; terminate TLS with nginx/Caddy in front
+- Not supported on Windows
+
+Example:
+
+```
+<handle #req #res>
+    ::sys <jsonpath #path #req ("path")>
+    ::sys <concat #body ("path: " #path)>
+    <is #res (200 ("Content-Type: text/plain; charset=utf-8") #body)>;
+
+? ::sys <httpd 8080 0 handle>;
+```
+
 ### `::sys <urlencode VAR STRING>`
 
 Percent-encodes STRING for use in a URL query and sets it to VAR. Alphanumerics and - _ . ~ are kept as-is.
+
+### `::sys <urldecode VAR STRING>`
+
+Percent-decodes STRING and sets it to VAR (`%XX` becomes one byte). Invalid percent sequences are kept as they are and `+` is not converted to a space. `%00` (NUL) is not supported: the predicate returns unknown and prints the reason to standard error.
+
+Example:
+
+```
+? ::sys <urldecode #s "a%20b%26c"> ::sys <writenl #s>;
+```
 
 ### `::sys <json VAR STRING>`
 

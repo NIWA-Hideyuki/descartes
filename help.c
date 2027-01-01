@@ -962,11 +962,32 @@ int HelpPrint(std::string s)
 		printf("	empty environment. (It does not operate on Windows.)\n");
 		printf("\tOn failure it returns unknown and the reason is printed to stderr.\n");
 		printf("\n");
+	} else if ((s == "httpd") ) { 
+		printf("::sys <httpd PORT MAX-REQUESTS HANDLER>\n");
+		printf("\n");
+		printf("\tStarts an HTTP server on 0.0.0.0:PORT (IPv4). Each connection\n");
+		printf("\tserves one HTTP/1.0 or 1.1 request and is closed after the\n");
+		printf("\tresponse. For each request <HANDLER REQUEST RESPONSE> is called;\n");
+		printf("\tRESPONSE must be unified with (STATUS HEADERS BODY).\n");
+		printf("\tSTATUS is 200..599, HEADERS is a list of 'Name: value' strings,\n");
+		printf("\tBODY is a string. MAX-REQUESTS 0 serves until SIGINT.\n");
+		printf("\tREQUEST is a list of (key value) pairs with keys method, target,\n");
+		printf("\tpath, query, version, headers, body and remote.\n");
+		printf("\tLimits: header block 16KiB, 100 headers, target 8192 bytes,\n");
+		printf("\tbody 1MiB, 10s I/O timeout. HTTPS is not supported.\n");
+		printf("\t(It does not operate on Windows.)\n");
+		printf("\n");
 	} else if ((s == "urlencode") ) { 
 		printf("::sys <urlencode VAR STRING>\n");
 		printf("\n");
 		printf("	Percent-encodes STRING for a URL query and sets it to VAR.\n");
 		printf("	Unreserved characters A-Z a-z 0-9 - _ . ~ are kept as-is.\n");
+		printf("\n");
+	} else if ((s == "urldecode") ) { 
+		printf("::sys <urldecode VAR STRING>\n");
+		printf("\n");
+		printf("\tDecodes %%XX escapes in STRING and sets it to VAR.\n");
+		printf("\tInvalid percent sequences and '+' are kept as-is; %%00 is rejected.\n");
 		printf("\n");
 	} else if ((s == "json") ) { 
 		printf("::sys <json VAR STRING>\n");
@@ -2530,7 +2551,9 @@ int HelpSysCmd()
 	printf("openw, ");
 	printf("openwp, ");
 	printf("http, ");
+	printf("httpd, ");
 	printf("urlencode, ");
+	printf("urldecode, ");
 	printf("json, ");
 	printf("jsonpath, ");
 	printf("gettime, ");
@@ -3973,10 +3996,29 @@ int HelpSys(const char* name)
 	printf("	empty environment. (It does not operate on Windows.)\n");
 	printf("\tOn failure it returns unknown and the reason is printed to stderr.\n");
 	printf("\n");
+	printf("::sys <httpd PORT MAX-REQUESTS HANDLER>\n");
+	printf("\n");
+	printf("\tStarts an HTTP server on 0.0.0.0:PORT (IPv4). Each connection\n");
+	printf("\tserves one HTTP/1.0 or 1.1 request and is closed after the\n");
+	printf("\tresponse. For each request <HANDLER REQUEST RESPONSE> is called;\n");
+	printf("\tRESPONSE must be unified with (STATUS HEADERS BODY).\n");
+	printf("\tSTATUS is 200..599, HEADERS is a list of 'Name: value' strings,\n");
+	printf("\tBODY is a string. MAX-REQUESTS 0 serves until SIGINT.\n");
+	printf("\tREQUEST is a list of (key value) pairs with keys method, target,\n");
+	printf("\tpath, query, version, headers, body and remote.\n");
+	printf("\tLimits: header block 16KiB, 100 headers, target 8192 bytes,\n");
+	printf("\tbody 1MiB, 10s I/O timeout. HTTPS is not supported.\n");
+	printf("\t(It does not operate on Windows.)\n");
+	printf("\n");
 	printf("::sys <urlencode VAR STRING>\n");
 	printf("\n");
 	printf("	Percent-encodes STRING for a URL query and sets it to VAR.\n");
 	printf("	Unreserved characters A-Z a-z 0-9 - _ . ~ are kept as-is.\n");
+	printf("\n");
+	printf("::sys <urldecode VAR STRING>\n");
+	printf("\n");
+	printf("\tDecodes %%XX escapes in STRING and sets it to VAR.\n");
+	printf("\tInvalid percent sequences and '+' are kept as-is; %%00 is rejected.\n");
 	printf("\n");
 	printf("::sys <json VAR STRING>\n");
 	printf("\n");

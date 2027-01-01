@@ -1,0 +1,28 @@
+/*
+ * Minimal HTTP server example.
+ *
+ *   $ descartes example/httpd
+ *   $ curl -i http://127.0.0.1:8080/hello
+ *   $ curl -i -X POST --data 'name=descartes' 'http://127.0.0.1:8080/echo?x=1'
+ *
+ * Press Ctrl-C to stop. TLS is not supported: put nginx or Caddy in front
+ * for HTTPS. See docj/sysmodule.md for the <httpd> request/response format.
+ */
+
+<handle #req #res>
+    ::sys <jsonpath #method #req ("method")>
+    ::sys <jsonpath #path #req ("path")>
+    ::sys <jsonpath #query #req ("query")>
+    ::sys <jsonpath #body #req ("body")>
+    (
+      <is #path "/hello">
+      <is #res (200 ("Content-Type: text/plain; charset=utf-8") "Hello from descartes!")>
+    |
+      <is #path "/echo">
+      ::sys <concat #text (#method " " #path "?" #query " " #body)>
+      <is #res (200 ("Content-Type: text/plain; charset=utf-8") #text)>
+    |
+      <is #res (404 ("Content-Type: text/plain; charset=utf-8") "Not Found")>
+    );
+
+? ::sys <httpd 8080 0 handle>;
