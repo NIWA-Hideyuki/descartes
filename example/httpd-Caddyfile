@@ -1,0 +1,27 @@
+# Sample Caddy reverse proxy for descartes <httpd>.
+#
+# Run descartes bound to loopback, e.g.:
+#   ? ::sys <httpd 8080 0 handle (("bind" "127.0.0.1"))>;
+#
+# Caddy obtains and renews TLS certificates automatically for a public
+# domain name. descartes handles one connection at a time, so each
+# upstream connection is closed after one request (Connection: close);
+# otherwise an idle keep-alive connection could block the server for its
+# 10 second timeout.
+
+example.com {
+    # Match the descartes max-body limit (default 1MiB).
+    request_body {
+        max_size 1MB
+    }
+
+    reverse_proxy 127.0.0.1:8080 {
+        header_up Connection close
+        transport http {
+            # Handler execution time is unbounded in descartes; raise
+            # these if a handler can take longer than a minute.
+            read_timeout 60s
+            write_timeout 60s
+        }
+    }
+}

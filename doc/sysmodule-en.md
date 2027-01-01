@@ -605,11 +605,20 @@ For security, the following restrictions apply.
 - Response headers are returned as a list of "Name: value" strings without the status line (folded lines are joined with a space).
 - On failure the predicate returns unknown and the reason is printed to standard error. Not supported on Windows.
 
-### `::sys <httpd PORT MAX-REQUESTS HANDLER>`
+### `::sys <httpd PORT MAX-REQUESTS HANDLER [OPTIONS]>`
 
-Starts an HTTP server listening on 0.0.0.0:PORT (IPv4). Each connection carries one HTTP/1.0 or HTTP/1.1 request; the connection is closed after the response (Connection: close).
+Starts an HTTP server. By default it listens on IPv4 0.0.0.0:PORT. HTTP/1.0 and HTTP/1.1 are supported, including keep-alive and chunked request bodies. Connections are handled one at a time (no parallelism).
 
-MAX-REQUESTS is the number of requests to which a response is sent (error responses count; connections closed without sending anything do not). With 0 the server runs until SIGINT (Ctrl-C) and then returns true; with 1 or more it returns true after serving that many requests.
+MAX-REQUESTS is the number of requests to which a response is sent (error responses count; connections closed without sending anything do not; each request served over a keep-alive connection counts). With 0 the server runs until SIGINT (Ctrl-C) and then returns true; with 1 or more it returns true after serving that many requests (the last response gets Connection: close).
+
+OPTIONS (optional) is a list of (key value) pairs; `()` uses all defaults.
+
+- "bind": listen address (numeric IPv4 or IPv6, e.g. "127.0.0.1", "::1"); default "0.0.0.0"
+- "backlog": listen backlog (1..4096); default 64
+- "max-headers": maximum number of request headers (1..10000); default 100
+- "max-header-bytes": maximum header block size including the request line in bytes (256..67108864); default 16384
+- "max-body": maximum request body bytes (1..1073741824); default 1048576
+- "timeout": I/O timeout in seconds for reading requests and writing responses (1..3600); default 10
 
 HANDLER is an atom naming a predicate. For each request the server calls `<HANDLER REQUEST RESPONSE>`. The handler must unify RESPONSE with `(STATUS HEADERS BODY)`:
 
@@ -626,23 +635,24 @@ REQUEST is a list of (key value) pairs (the same shape as a `<json>` object, so 
 - "version": "HTTP/1.1" or "HTTP/1.0"
 - "headers": list of `((name value) ...)` pairs (names lowercased, values trimmed)
 - "body": the request body
-- "remote": the client IPv4 address
+- "remote": the client IP address (IPv4 or IPv6)
 
 Limits and behaviour:
 
-- Header block including the request line up to 16KiB, 100 headers (431 if exceeded), target up to 8192 bytes, body up to 1MiB (413 if exceeded)
+- Default limits: header block including the request line up to 16KiB (431), 100 headers (431), target up to 8192 bytes (400), body up to 1MiB (413). The max-headers, max-header-bytes and max-body options change these.
 - Only origin-form targets starting with "/" are accepted (except "*" in "OPTIONS *"); other forms or targets containing control characters or spaces return 400
-- Only Content-Length bodies are supported: any Transfer-Encoding returns 501 (also when Content-Length is present); conflicting Content-Length values return 400
+- Bodies support Content-Length and Transfer-Encoding: chunked. Chunk extensions are ignored and trailers are read and discarded (trailers count toward the header count and header block limits). A Transfer-Encoding other than chunked returns 501, multiple Transfer-Encoding headers return 400, Transfer-Encoding together with Content-Length returns 400, conflicting Content-Length values return 400, and a decoded body over max-body returns 413
 - HTTP/1.1 requires a Host header. Multiple Host headers or an invalid Host value (empty, containing spaces or disallowed characters, bad port, etc.) return 400. The value must be a hostname (letters, digits, - . _) or a [IPv6] literal, optionally followed by :port. Control characters in header values and invalid header names/characters also return 400; repeated header names are kept in order in headers (not merged; duplicate Host is 400 as noted)
-- If Content-Length is present, the body is read for methods other than POST/PUT too
+- If Content-Length or chunked is present, the body is read for methods other than POST/PUT too
 - Responses to HEAD requests carry no body (Content-Length is still sent)
 - The server does not add Date or Server headers automatically
 - Methods: GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS only (others return 405 with an Allow header)
 - Expect: 100-continue is supported; any other Expect value returns 417; folded header lines are rejected (400)
 - When the handler returns 204 or 304, no body is sent and no Content-Length is added (a handler body is discarded)
 - The response status line is always HTTP/1.1, even for HTTP/1.0 requests
-- Reading a request and writing a response each time out after 10 seconds (read timeout returns 408). These are I/O limits only: handler execution time is not limited (since connections are handled sequentially, a long-blocking handler stalls the whole server)
-- Connections are handled one at a time (no parallelism); one slow client can delay all requests for up to 10 seconds. When exposing the server to the internet, put a reverse proxy such as nginx or Caddy in front to terminate TLS and provide connection buffering, concurrency limits and timeouts, and allow only loopback or internal networks to reach descartes (it always binds to 0.0.0.0)
+- keep-alive: For HTTP/1.1 the response has Connection: keep-alive unless the request has Connection: close, and the same connection serves the next request. For HTTP/1.0 the connection is kept only when the request has Connection: keep-alive. Pipelined requests already in the buffer are processed in order while the connection stays open. After an error response (400/408/413/431/500 etc.) and on the last response when MAX-REQUESTS is reached, Connection: close is sent and the connection is closed
+- Reading a request and writing a response time out after the timeout option (default 10 seconds). A read timeout returns 408, except that a connection that has sent nothing (just connected or idle keep-alive) is closed without a response. A write timeout closes the connection. These are I/O limits only: handler execution time is not limited (since connections are handled sequentially, a long-blocking handler stalls the whole server)
+- Connections are handled one at a time (no parallelism); one slow client can delay all requests for up to the timeout. When exposing the server to the internet, put a reverse proxy such as nginx or Caddy in front to terminate TLS and provide connection buffering, concurrency limits and timeouts, and use the bind option or a firewall to allow only loopback or internal networks to reach descartes (the default bind is 0.0.0.0). See example/httpd-nginx.conf and example/httpd-Caddyfile for configuration samples
 - If the handler fails, returns an invalid response, or raises syserr inside the handler (e.g. an argument usage error), 500 Internal Server Error is sent and the reason is printed to standard error; the server keeps running
 - HTTPS is not supported; terminate TLS with nginx/Caddy in front
 - Not supported on Windows
@@ -658,6 +668,12 @@ Example:
 ? ::sys <httpd 8080 0 handle>;
 ```
 
+With options (localhost only, body up to 64KiB, timeout 5 seconds):
+
+```
+? ::sys <httpd 8080 0 handle (("bind" "127.0.0.1") ("max-body" 65536) ("timeout" 5))>;
+```
+
 ### `::sys <urlencode VAR STRING>`
 
 Percent-encodes STRING for use in a URL query and sets it to VAR. Alphanumerics and - _ . ~ are kept as-is.
@@ -670,6 +686,22 @@ Example:
 
 ```
 ? ::sys <urldecode #s "a%20b%26c"> ::sys <writenl #s>;
+```
+
+### `::sys <htmlescape VAR STRING>`
+
+Escapes HTML special characters in STRING and sets the result to VAR: `&` -> `&amp;`, `<` -> `&lt;`, `>` -> `&gt;`, `"` -> `&quot;`, `'` -> `&#39;`. Use it in an HTTP handler before embedding input into HTML.
+
+Example:
+
+```
+<handle #req #res>
+    ::sys <jsonpath #query #req ("query")>
+    ::sys <split #p #query "=">
+    <is #p (#k #v)>
+    ::sys <htmlescape #safe #v>
+    ::sys <concat #body ("<p>" #safe "</p>")>
+    <is #res (200 ("Content-Type: text/html; charset=utf-8") #body)>;
 ```
 
 ### `::sys <json VAR STRING>`
@@ -706,6 +738,25 @@ Example:
 ? ::sys <json #v '{"choices":[{"message":{"content":"hello"}}]}'>
   ::sys <jsonpath #c #v ("choices" 0 "message" "content")>
   ::sys <writenl #c>;
+```
+
+### `::sys <jsonencode VAR TERM>`
+
+Encodes TERM as a JSON string and sets it to VAR.
+
+- An atom true, false or null is written as that literal.
+- An atom that has JSON number syntax (-? digits, fraction, exponent) is written as a number. Any other atom is written as a JSON string (quotes, backslash and control characters are escaped).
+- A list whose elements are all 2-element lists starting with an atom becomes an object `{key:value,...}`; any other list becomes an array `[...]`. The empty list `()` becomes `[]` (it cannot be distinguished from an empty object).
+- Nesting is limited to 256 levels. For a term that cannot be encoded (an unbound variable or a predicate), the predicate returns unknown and prints the reason to standard error.
+
+Numbers and strings are both atoms and cannot be distinguished, so a numeric-looking string ("123") is written as a number. A list of 2-element lists with digits-only keys is treated as an object.
+
+Example:
+
+```
+? ::sys <json #v '{"name":"descartes","tags":["logic","prolog"]}'>
+  ::sys <jsonencode #j #v>
+  ::sys <writenl #j>;
 ```
 
 ### `::sys <gettime VAR>`

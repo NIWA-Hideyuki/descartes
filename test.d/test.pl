@@ -356,6 +356,26 @@
 <test40 urldecode>
 	::sys<writenl test40 urldecode OK>;
 
+<test41 htmlescape>
+	::sys <concat #in ("a&b<c>d" '"' "e" "'" "f")> <!>
+	::sys <htmlescape #h #in> <!>
+	::sys <eq #h "a&amp;b&lt;c&gt;d&quot;e&#39;f"> <!>
+	::sys<writenl test41 htmlescape OK>;
+<test41 htmlescape>
+	::sys<writenl test41 htmlescape "*NG*">;
+
+<test42 jsonencode>
+	::sys <jsonencode #j (("a" 1) ("b" ("x" true)) ("f" 1.5) ("n" null))> <!>
+	::sys <eq #j '{"a":1,"b":["x",true],"f":1.5,"n":null}'> <!>
+	::sys <jsonencode #e ()> <!>
+	::sys <eq #e "[]"> <!>
+	::sys <json #v '{"s":"a\"b","t":[1,2]}'> <!>
+	::sys <jsonencode #r #v> <!>
+	::sys <eq #r '{"s":"a\"b","t":[1,2]}'> <!>
+	::sys<writenl test42 jsonencode OK>;
+<test42 jsonencode>
+	::sys<writenl test42 jsonencode "*NG*">;
+
 ?<test1 append>
  <test2 append>
  <test3 reverse>
@@ -395,6 +415,8 @@
  <test38 jsonpath>
  <test39 urldecode>
  <test40 urldecode>
+ <test41 htmlescape>
+ <test42 jsonencode>
 ;
 
 

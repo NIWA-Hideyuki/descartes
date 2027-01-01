@@ -160,6 +160,8 @@ int DoHttp(Context* cx, Node* goalscar, List* module);
 int DoUrlEncode(Context* cx, Node* goalscar, List* module);
 int DoHttpd(Context* cx, Node* goalscar, List* module);
 int DoUrlDecode(Context* cx, Node* goalscar, List* module);
+int DoHtmlEscape(Context* cx, Node* goalscar, List* module);
+int DoJsonEncode(Context* cx, Node* goalscar, List* module);
 int DoJson(Context* cx, Node* goalscar, List* module);
 int DoJsonPath(Context* cx, Node* goalscar, List* module);
 
@@ -859,6 +861,12 @@ int sysmodule(Context* cx, Node* goalscar, Node* goalscdr,
 			return 1;
 		} else if (s == "urldecode") {
 			r = DoUrlDecode(cx, goalscar, module);
+			return 1;
+		} else if (s == "htmlescape") {
+			r = DoHtmlEscape(cx, goalscar, module);
+			return 1;
+		} else if (s == "jsonencode") {
+			r = DoJsonEncode(cx, goalscar, module);
 			return 1;
 		} else if (s == "json") {
 			r = DoJson(cx, goalscar, module);
@@ -3231,12 +3239,13 @@ int DoHttp(Context* cx, Node* goalscar, List* module)
 /* ------------------------------------------------------------------ */
 /*  HTTP server predicate                                              */
 /*                                                                     */
-/*  <httpd PORT MAX-REQUESTS HANDLER>                                  */
+/*  <httpd PORT MAX-REQUESTS HANDLER [OPTIONS]>                        */
 /*                                                                     */
-/*  Listens on 0.0.0.0:PORT. Each connection carries one HTTP/1.x      */
-/*  request (Connection: close). For every request it calls            */
-/*  <HANDLER REQUEST RESPONSE> and writes the response term            */
-/*  (STATUS HEADERS BODY). MAX-REQUESTS 0 serves until SIGINT.         */
+/*  Listens on PORT (default 0.0.0.0). Supports HTTP/1.0 and 1.1,      */
+/*  keep-alive, Content-Length and chunked request bodies. For every   */
+/*  request it calls <HANDLER REQUEST RESPONSE> and writes the         */
+/*  response term (STATUS HEADERS BODY). MAX-REQUESTS 0 serves until   */
+/*  SIGINT. OPTIONS is a list of (key value) pairs.                    */
 /* ------------------------------------------------------------------ */
 
 namespace {
@@ -3245,10 +3254,20 @@ namespace {
 #define MSG_NOSIGNAL 0
 #endif
 
-const size_t HTTPD_MAX_HEADER_BYTES = 16 * 1024;
-const size_t HTTPD_MAX_BODY = 1024 * 1024;
-const size_t HTTPD_MAX_HEADER_COUNT = 100;
-const long long HTTPD_IO_TIMEOUT_MS = 10000;
+const size_t HTTPD_MAX_TARGET = 8192;
+const size_t HTTPD_MAX_HEADER_LINE = 8192;
+
+struct HttpdConfig {
+    std::string bind_addr;
+    int backlog;
+    size_t max_header_bytes;
+    size_t max_headers;
+    size_t max_body;
+    long long io_timeout_ms;
+    HttpdConfig() : bind_addr("0.0.0.0"), backlog(64),
+                    max_header_bytes(16 * 1024), max_headers(100),
+                    max_body(1024 * 1024), io_timeout_ms(10000) {}
+};
 
 static volatile sig_atomic_t HttpdStopFlag = 0;
 
@@ -3266,7 +3285,15 @@ struct HttpdRequest {
     std::string version;
     std::string body;
     std::string remote;
+    bool keepalive;
     std::vector<std::pair<std::string, std::string> > headers;
+    HttpdRequest() : keepalive(false) {}
+};
+
+struct HttpdConn {
+    int fd;
+    std::string buf;
+    HttpdConn(int f) : fd(f) {}
 };
 
 static bool HttpdWouldBlock()
@@ -3282,10 +3309,13 @@ static void HttpdSetNonblock(int fd)
     }
 }
 
-/* returns 1: ready, 0: timeout, -1: error */
+/* returns 1: ready, 0: timeout/stop, -1: error */
 static int HttpdWaitFd(int fd, short events, long long deadline)
 {
     for (;;) {
+        if (HttpdStopFlag) {
+            return 0;
+        }
         long long rem = deadline - HttpNowMs();
         if (rem <= 0) {
             return 0;
@@ -3304,10 +3334,10 @@ static int HttpdWaitFd(int fd, short events, long long deadline)
     }
 }
 
-static bool HttpdSendAll(int fd, const std::string& data)
+static bool HttpdSendAll(int fd, const std::string& data, long long timeout_ms)
 {
     size_t off = 0;
-    long long deadline = HttpNowMs() + HTTPD_IO_TIMEOUT_MS;
+    long long deadline = HttpNowMs() + timeout_ms;
     while (off < data.size()) {
         ssize_t n = send(fd, data.data() + off, data.size() - off, MSG_NOSIGNAL);
         if (n > 0) {
@@ -3326,25 +3356,56 @@ static bool HttpdSendAll(int fd, const std::string& data)
     return true;
 }
 
-/* returns >0 bytes read, 0 on timeout (eof=false) or EOF (eof=true), -1 on error */
-static ssize_t HttpdRecvSome(int fd, char* buf, size_t cap, long long deadline, bool& eof)
+/* returns 1: appended data, 0: timeout/stop, -1: error, -2: EOF */
+static int HttpdConnFill(HttpdConn& c, long long deadline)
 {
-    eof = false;
+    char tmp[8192];
     for (;;) {
-        ssize_t n = recv(fd, buf, cap, 0);
-        if (n > 0) return n;
+        ssize_t n = recv(c.fd, tmp, sizeof(tmp), 0);
+        if (n > 0) {
+            c.buf.append(tmp, (size_t)n);
+            return 1;
+        }
         if (n == 0) {
-            eof = true;
-            return 0;
+            return -2;
         }
         if (errno == EINTR) continue;
         if (HttpdWouldBlock()) {
-            int w = HttpdWaitFd(fd, POLLIN, deadline);
+            int w = HttpdWaitFd(c.fd, POLLIN, deadline);
             if (w == 0) return 0;
             if (w < 0) return -1;
             continue;
         }
         return -1;
+    }
+}
+
+static bool HttpdReadLine(HttpdConn& c, long long deadline, size_t maxline,
+                          std::string& line, int& status)
+{
+    for (;;) {
+        size_t nl = c.buf.find("\r\n");
+        if (nl != std::string::npos) {
+            if (nl > maxline) {
+                status = 400;
+                return false;
+            }
+            line = c.buf.substr(0, nl);
+            c.buf.erase(0, nl + 2);
+            return true;
+        }
+        if (c.buf.size() > maxline + 2) {
+            status = 400;
+            return false;
+        }
+        int f = HttpdConnFill(c, deadline);
+        if (f == 1) continue;
+        if (f == 0) {
+            status = 408;
+        } else {
+            status = 400;
+        }
+        return false;
     }
 }
 
@@ -3374,9 +3435,9 @@ static const char* HttpdReason(int status)
     case 431: return "Request Header Fields Too Large";
     case 500: return "Internal Server Error";
     case 501: return "Not Implemented";
-    case 505: return "HTTP Version Not Supported";
     case 502: return "Bad Gateway";
     case 503: return "Service Unavailable";
+    case 505: return "HTTP Version Not Supported";
     default: return "Status";
     }
 }
@@ -3390,7 +3451,8 @@ static std::string HttpdSizeStr(size_t n)
 
 static bool HttpdSendResponse(int fd, bool head, int status,
                               const std::vector<std::string>& headers,
-                              const std::string& body)
+                              const std::string& body, bool keepalive,
+                              long long timeout_ms)
 {
     std::string out = "HTTP/1.1 " + HttpDec(status) + " " + HttpdReason(status) + "\r\n";
     for (size_t i = 0; i < headers.size(); i++) {
@@ -3402,15 +3464,16 @@ static bool HttpdSendResponse(int fd, bool head, int status,
     if (!nobody) {
         out += "Content-Length: " + HttpdSizeStr(body.size()) + "\r\n";
     }
-    out += "Connection: close\r\n";
+    out += keepalive ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
     out += "\r\n";
     if (!head && !nobody) {
         out += body;
     }
-    return HttpdSendAll(fd, out);
+    return HttpdSendAll(fd, out, timeout_ms);
 }
 
 static void HttpdSendError(int fd, bool head, int status, const std::string& msg,
+                           long long timeout_ms,
                            const std::string& extra = std::string())
 {
     std::vector<std::string> hs;
@@ -3418,7 +3481,7 @@ static void HttpdSendError(int fd, bool head, int status, const std::string& msg
     if (!extra.empty()) {
         hs.push_back(extra);
     }
-    HttpdSendResponse(fd, head, status, hs, msg + "\n");
+    HttpdSendResponse(fd, head, status, hs, msg + "\n", false, timeout_ms);
 }
 
 /* parses one "Name: value" header line; name is lowercased */
@@ -3503,41 +3566,135 @@ static bool HttpdHostValid(const std::string& host)
     return true;
 }
 
-/* returns 0: request parsed, 1: empty connection, 4xx/5xx: reject status */
-static int HttpdReadRequest(int fd, const std::string& remote, HttpdRequest& req)
+static bool HttpdConnCloseToken(const std::string& value, bool& closeFlag, bool& keepFlag)
 {
-    long long deadline = HttpNowMs() + HTTPD_IO_TIMEOUT_MS;
-    std::string buf;
-    size_t hdrEnd = std::string::npos;
-    bool eof = false;
+    size_t p = 0;
+    while (p <= value.size()) {
+        size_t e = value.find(',', p);
+        std::string tok = HttpLower(HttpTrim((e == std::string::npos)
+                                             ? value.substr(p)
+                                             : value.substr(p, e - p)));
+        if (tok == "close") {
+            closeFlag = true;
+        } else if (tok == "keep-alive") {
+            keepFlag = true;
+        }
+        if (e == std::string::npos) break;
+        p = e + 1;
+    }
+    return true;
+}
 
-    while ((hdrEnd = buf.find("\r\n\r\n")) == std::string::npos) {
-        if (buf.size() > HTTPD_MAX_HEADER_BYTES) {
+static bool HttpdReadChunkedBody(HttpdConn& c, long long deadline,
+                                 const HttpdConfig& cfg, std::string& body,
+                                 int& status)
+{
+    body.clear();
+    for (;;) {
+        std::string line;
+        if (!HttpdReadLine(c, deadline, 1024, line, status)) {
+            return false;
+        }
+        size_t semi = line.find(';');
+        std::string hex = HttpTrim((semi == std::string::npos)
+                                   ? line : line.substr(0, semi));
+        if (hex.empty() || hex.size() > 16) {
+            status = 400;
+            return false;
+        }
+        for (size_t i = 0; i < hex.size(); i++) {
+            char ch = hex[i];
+            if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')
+                  || (ch >= 'A' && ch <= 'F'))) {
+                status = 400;
+                return false;
+            }
+        }
+        errno = 0;
+        unsigned long long sz = strtoull(hex.c_str(), NULL, 16);
+        if (errno == ERANGE) {
+            status = 413;
+            return false;
+        }
+        if (sz == 0) {
+            size_t tbytes = 0;
+            int tcount = 0;
+            for (;;) {
+                std::string tl;
+                if (!HttpdReadLine(c, deadline, HTTPD_MAX_HEADER_LINE, tl, status)) {
+                    return false;
+                }
+                if (tl.empty()) {
+                    break;
+                }
+                tcount++;
+                tbytes += tl.size() + 2;
+                if (tcount > (int)cfg.max_headers
+                    || tbytes > cfg.max_header_bytes) {
+                    status = 431;
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (sz > (unsigned long long)cfg.max_body
+            || body.size() > cfg.max_body - (size_t)sz) {
+            status = 413;
+            return false;
+        }
+        size_t need = (size_t)sz + 2;
+        while (c.buf.size() < need) {
+            int f = HttpdConnFill(c, deadline);
+            if (f == 1) continue;
+            if (f == 0) {
+                status = 408;
+            } else {
+                status = 400;
+            }
+            return false;
+        }
+        if (c.buf[(size_t)sz] != '\r' || c.buf[(size_t)sz + 1] != '\n') {
+            status = 400;
+            return false;
+        }
+        body.append(c.buf, 0, (size_t)sz);
+        c.buf.erase(0, need);
+    }
+}
+
+/* returns 0: request parsed, 1: connection closed / idle, else reject status */
+static int HttpdReadRequest(HttpdConn& c, HttpdRequest& req, const HttpdConfig& cfg)
+{
+    long long deadline = HttpNowMs() + cfg.io_timeout_ms;
+    size_t hdrEnd = std::string::npos;
+    while ((hdrEnd = c.buf.find("\r\n\r\n")) == std::string::npos) {
+        if (c.buf.size() > cfg.max_header_bytes) {
             return 431;
         }
-        char tmp[8192];
-        ssize_t n = HttpdRecvSome(fd, tmp, sizeof(tmp), deadline, eof);
-        if (n > 0) {
-            buf.append(tmp, (size_t)n);
+        int f = HttpdConnFill(c, deadline);
+        if (f == 1) {
             continue;
         }
-        if (n == 0) {
-            if (eof) {
-                if (buf.empty()) {
-                    return 1;
-                }
-                return 400;
+        if (f == -2) {
+            if (c.buf.empty()) {
+                return 1;
+            }
+            return 400;
+        }
+        if (f == 0) {
+            if (c.buf.empty()) {
+                return 1;
             }
             return 408;
         }
         return 400;
     }
-    if (hdrEnd > HTTPD_MAX_HEADER_BYTES) {
+    if (hdrEnd > cfg.max_header_bytes) {
         return 431;
     }
 
-    std::string head = buf.substr(0, hdrEnd);
-    std::string rest = buf.substr(hdrEnd + 4);
+    std::string head = c.buf.substr(0, hdrEnd);
+    c.buf.erase(0, hdrEnd + 4);
 
     std::vector<std::string> lines;
     size_t p = 0;
@@ -3578,7 +3735,7 @@ static int HttpdReadRequest(int fd, const std::string& remote, HttpdRequest& req
             return 400;
         }
     }
-    if (req.target.empty() || req.target.size() > 8192) {
+    if (req.target.empty() || req.target.size() > HTTPD_MAX_TARGET) {
         return 400;
     }
     if (req.target[0] != '/'
@@ -3586,8 +3743,8 @@ static int HttpdReadRequest(int fd, const std::string& remote, HttpdRequest& req
         return 400;
     }
     for (size_t i = 0; i < req.target.size(); i++) {
-        unsigned char c = (unsigned char)req.target[i];
-        if (c <= 0x20 || c == 0x7f) {
+        unsigned char ch = (unsigned char)req.target[i];
+        if (ch <= 0x20 || ch == 0x7f) {
             return 400;
         }
     }
@@ -3611,7 +3768,7 @@ static int HttpdReadRequest(int fd, const std::string& remote, HttpdRequest& req
         if (!HttpdParseHeaderLine(ln, name, value)) {
             return 400;
         }
-        if (req.headers.size() >= HTTPD_MAX_HEADER_COUNT) {
+        if (req.headers.size() >= cfg.max_headers) {
             return 431;
         }
         req.headers.push_back(std::make_pair(name, value));
@@ -3637,12 +3794,23 @@ static int HttpdReadRequest(int fd, const std::string& remote, HttpdRequest& req
 
     bool hasCL = false;
     long long cl = 0;
+    bool hasTE = false;
+    bool chunked = false;
     bool expectContinue = false;
+    bool connClose = false;
+    bool connKeep = false;
     for (size_t i = 0; i < req.headers.size(); i++) {
         const std::string& name = req.headers[i].first;
         const std::string& value = req.headers[i].second;
         if (name == "transfer-encoding") {
-            return 501;
+            if (hasTE) {
+                return 400;
+            }
+            hasTE = true;
+            if (HttpLower(HttpTrim(value)) != "chunked") {
+                return 501;
+            }
+            chunked = true;
         }
         if (name == "content-length") {
             if (!HttpIsDigits(value) || value.size() > 9) {
@@ -3662,41 +3830,39 @@ static int HttpdReadRequest(int fd, const std::string& remote, HttpdRequest& req
                 return 417;
             }
         }
+        if (name == "connection") {
+            HttpdConnCloseToken(value, connClose, connKeep);
+        }
     }
-    if (hasCL && cl > (long long)HTTPD_MAX_BODY) {
+    if (hasCL && hasTE) {
+        return 400;
+    }
+    if (hasCL && cl > (long long)cfg.max_body) {
         return 413;
     }
-    if (expectContinue && req.version == "HTTP/1.1" && cl > 0) {
-        if (!HttpdSendAll(fd, "HTTP/1.1 100 Continue\r\n\r\n")) {
+    if (expectContinue && req.version == "HTTP/1.1" && (cl > 0 || chunked)) {
+        if (!HttpdSendAll(c.fd, "HTTP/1.1 100 Continue\r\n\r\n", cfg.io_timeout_ms)) {
             return 400;
         }
     }
 
     req.body.clear();
-    if (cl > 0) {
-        if (rest.size() >= (size_t)cl) {
-            req.body = rest.substr(0, (size_t)cl);
-        } else {
-            req.body = rest;
-            while (req.body.size() < (size_t)cl) {
-                char tmp[8192];
-                size_t want = (size_t)cl - req.body.size();
-                ssize_t n = HttpdRecvSome(fd, tmp,
-                                          want < sizeof(tmp) ? want : sizeof(tmp),
-                                          deadline, eof);
-                if (n > 0) {
-                    req.body.append(tmp, (size_t)n);
-                    continue;
-                }
-                if (n == 0 && !eof) {
-                    return 408;
-                }
-                return 400;
-            }
-            if (req.body.size() > (size_t)cl) {
-                req.body.resize((size_t)cl);
-            }
+    if (chunked) {
+        int cstatus = 400;
+        if (!HttpdReadChunkedBody(c, deadline, cfg, req.body, cstatus)) {
+            return cstatus;
         }
+    } else if (hasCL && cl > 0) {
+        while ((long long)c.buf.size() < cl) {
+            int f = HttpdConnFill(c, deadline);
+            if (f == 1) continue;
+            if (f == 0) {
+                return 408;
+            }
+            return 400;
+        }
+        req.body = c.buf.substr(0, (size_t)cl);
+        c.buf.erase(0, (size_t)cl);
     }
     if (req.body.find('\0') != std::string::npos) {
         return 400;
@@ -3710,7 +3876,7 @@ static int HttpdReadRequest(int fd, const std::string& remote, HttpdRequest& req
         req.path = req.target.substr(0, q);
         req.query = req.target.substr(q + 1);
     }
-    req.remote = remote;
+    req.keepalive = (req.version == "HTTP/1.1") ? !connClose : connKeep;
     return 0;
 }
 
@@ -3785,7 +3951,7 @@ static bool HttpdInvokeHandler(Context* cx, List* module, const std::string& han
 static bool HttpdCheckResponseHeader(const std::string& line, std::string& norm,
                                      std::string& err)
 {
-    if (line.size() > 8192) {
+    if (line.size() > HTTPD_MAX_HEADER_LINE) {
         err = "response header is too long";
         return false;
     }
@@ -3900,46 +4066,77 @@ static bool HttpdParseResponse(Node* term, int& status,
     return true;
 }
 
-/* returns 1 if a request was served (counts toward MAX-REQUESTS), 0 for an empty connection */
-static int HttpdServeConnection(Context* cx, List* module, int fd,
-                                const std::string& handler, const std::string& remote)
+/* returns the number of requests served (0 for an empty connection) */
+static long long HttpdServeConnection(Context* cx, List* module, int fd,
+                                      const std::string& handler, const std::string& remote,
+                                      const HttpdConfig& cfg, long long remaining)
 {
-    HttpdRequest req;
-    int rr = HttpdReadRequest(fd, remote, req);
-    if (rr == 1) {
-        return 0;
-    }
-    if (rr != 0) {
-        std::string extra;
-        if (rr == 405) {
-            extra = "Allow: GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS";
+    HttpdConn conn(fd);
+    long long count = 0;
+    for (;;) {
+        HttpdRequest req;
+        int rr = HttpdReadRequest(conn, req, cfg);
+        if (rr == 1) {
+            break;
         }
-        HttpdSendError(fd, false, rr, HttpdReason(rr), extra);
-        return 1;
-    }
+        if (rr != 0) {
+            std::string extra;
+            if (rr == 405) {
+                extra = "Allow: GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS";
+            }
+            HttpdSendError(fd, false, rr, HttpdReason(rr), cfg.io_timeout_ms, extra);
+            return count + 1;
+        }
+        req.remote = remote;
 
-    bool head = (req.method == "HEAD");
-    Node* reqTerm = HttpdMakeRequestNode(req);
-    Node* respTerm = NULL;
-    if (!HttpdInvokeHandler(cx, module, handler, reqTerm, respTerm)) {
-        fprintf(stderr, "httpd: handler '%s' failed for %s %s\n",
-                handler.c_str(), req.method.c_str(), req.path.c_str());
-        HttpdSendError(fd, head, 500, "Internal Server Error");
-        return 1;
-    }
+        bool head = (req.method == "HEAD");
+        Node* reqTerm = HttpdMakeRequestNode(req);
+        Node* respTerm = NULL;
+        if (!HttpdInvokeHandler(cx, module, handler, reqTerm, respTerm)) {
+            fprintf(stderr, "httpd: handler '%s' failed for %s %s\n",
+                    handler.c_str(), req.method.c_str(), req.path.c_str());
+            HttpdSendError(fd, head, 500, "Internal Server Error", cfg.io_timeout_ms);
+            return count + 1;
+        }
 
-    int status = 0;
-    std::vector<std::string> rheaders;
-    std::string body;
-    std::string perr;
-    if (!HttpdParseResponse(respTerm, status, rheaders, body, perr)) {
-        fprintf(stderr, "httpd: invalid response from handler '%s': %s\n",
-                handler.c_str(), perr.c_str());
-        HttpdSendError(fd, head, 500, "Internal Server Error");
-        return 1;
+        int status = 0;
+        std::vector<std::string> rheaders;
+        std::string body;
+        std::string perr;
+        if (!HttpdParseResponse(respTerm, status, rheaders, body, perr)) {
+            fprintf(stderr, "httpd: invalid response from handler '%s': %s\n",
+                    handler.c_str(), perr.c_str());
+            HttpdSendError(fd, head, 500, "Internal Server Error", cfg.io_timeout_ms);
+            return count + 1;
+        }
+        bool keep = req.keepalive;
+        if (remaining >= 0 && count + 1 >= remaining) {
+            keep = false;
+        }
+        bool sent = HttpdSendResponse(fd, head, status, rheaders, body, keep,
+                                      cfg.io_timeout_ms);
+        count++;
+        if (!sent || !keep) {
+            break;
+        }
     }
-    HttpdSendResponse(fd, head, status, rheaders, body);
-    return 1;
+    return count;
+}
+
+static bool HttpdParseSize(const std::string& s, long long& val)
+{
+    if (s.empty() || s.size() > 18) {
+        return false;
+    }
+    long long v = 0;
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] < '0' || s[i] > '9') {
+            return false;
+        }
+        v = v * 10 + (s[i] - '0');
+    }
+    val = v;
+    return true;
 }
 
 } /* namespace */
@@ -3947,8 +4144,9 @@ static int HttpdServeConnection(Context* cx, List* module, int fd,
 int DoHttpd(Context* cx, Node* goalscar, List* module)
 {
     Node* g = goalscar->Cdr()->Val();
-    if (ListLength(g) != 3) {
-        syserr("usage : <httpd PORT MAX-REQUESTS HANDLER>\n");
+    int nargs = ListLength(g);
+    if (nargs != 3 && nargs != 4) {
+        syserr("usage : <httpd PORT MAX-REQUESTS HANDLER [OPTIONS]>\n");
         return 0;
     }
 
@@ -3959,12 +4157,12 @@ int DoHttpd(Context* cx, Node* goalscar, List* module)
         return 0;
     }
     if (nport->kind() != ATOM) {
-        syserr("usage : <httpd PORT MAX-REQUESTS HANDLER>\n");
+        syserr("usage : <httpd PORT MAX-REQUESTS HANDLER [OPTIONS]>\n");
         return 0;
     }
     long long port;
     if (!((Atom*)nport)->toInt(port) || port < 1 || port > 65535) {
-        syserr("usage : <httpd PORT MAX-REQUESTS HANDLER>\n");
+        syserr("usage : <httpd PORT MAX-REQUESTS HANDLER [OPTIONS]>\n");
         return 0;
     }
 
@@ -3975,12 +4173,12 @@ int DoHttpd(Context* cx, Node* goalscar, List* module)
         return 0;
     }
     if (nmax->kind() != ATOM) {
-        syserr("usage : <httpd PORT MAX-REQUESTS HANDLER>\n");
+        syserr("usage : <httpd PORT MAX-REQUESTS HANDLER [OPTIONS]>\n");
         return 0;
     }
     long long maxreq;
     if (!((Atom*)nmax)->toInt(maxreq) || maxreq < 0) {
-        syserr("usage : <httpd PORT MAX-REQUESTS HANDLER>\n");
+        syserr("usage : <httpd PORT MAX-REQUESTS HANDLER [OPTIONS]>\n");
         return 0;
     }
 
@@ -3991,17 +4189,102 @@ int DoHttpd(Context* cx, Node* goalscar, List* module)
         return 0;
     }
     if (nhandler->kind() != ATOM) {
-        syserr("usage : <httpd PORT MAX-REQUESTS HANDLER>\n");
+        syserr("usage : <httpd PORT MAX-REQUESTS HANDLER [OPTIONS]>\n");
         return 0;
     }
     std::string handler;
     ((Atom*)nhandler)->toString(handler);
     if (handler.empty()) {
-        syserr("usage : <httpd PORT MAX-REQUESTS HANDLER>\n");
+        syserr("usage : <httpd PORT MAX-REQUESTS HANDLER [OPTIONS]>\n");
         return 0;
     }
 
-    int lfd = socket(AF_INET, SOCK_STREAM, 0);
+    HttpdConfig cfg;
+    if (nargs == 4) {
+        g = g->Cdr();
+        Node* nopts = g->Car()->Val();
+        if ((rn = FuncArg(cx, nopts, goalscar, module)) <= 0) {
+            syserr("httpd: failed in the evaluation of OPTIONS.\n");
+            return 0;
+        }
+        if (nopts != Nil && nopts->kind() != LIST) {
+            syserr("httpd: OPTIONS must be a list of (key value) pairs\n");
+            return 0;
+        }
+        for (Node* n = nopts; n->kind() == LIST; n = n->Cdr()) {
+            Node* pair = n->Car()->Val();
+            if (pair->kind() != LIST) {
+                syserr("httpd: OPTIONS must be a list of (key value) pairs\n");
+                return 0;
+            }
+            Node* nk = pair->Car()->Val();
+            Node* prest = pair->Cdr();
+            if (prest->kind() != LIST || prest->Cdr()->kind() == LIST) {
+                syserr("httpd: OPTIONS must be a list of (key value) pairs\n");
+                return 0;
+            }
+            Node* nv = prest->Car()->Val();
+            if (nk->kind() != ATOM || nv->kind() != ATOM) {
+                syserr("httpd: OPTIONS keys and values must be atoms\n");
+                return 0;
+            }
+            std::string key, val;
+            ((Atom*)nk)->toString(key);
+            ((Atom*)nv)->toString(val);
+            long long num = 0;
+            if (key == "bind") {
+                cfg.bind_addr = val;
+            } else if (key == "backlog") {
+                if (!HttpdParseSize(val, num) || num < 1 || num > 4096) {
+                    syserr("httpd: invalid backlog '%s'\n", val.c_str());
+                    return 0;
+                }
+                cfg.backlog = (int)num;
+            } else if (key == "max-headers") {
+                if (!HttpdParseSize(val, num) || num < 1 || num > 10000) {
+                    syserr("httpd: invalid max-headers '%s'\n", val.c_str());
+                    return 0;
+                }
+                cfg.max_headers = (size_t)num;
+            } else if (key == "max-header-bytes") {
+                if (!HttpdParseSize(val, num) || num < 256 || num > 64 * 1024 * 1024) {
+                    syserr("httpd: invalid max-header-bytes '%s'\n", val.c_str());
+                    return 0;
+                }
+                cfg.max_header_bytes = (size_t)num;
+            } else if (key == "max-body") {
+                if (!HttpdParseSize(val, num) || num < 1 || num > 1024LL * 1024LL * 1024LL) {
+                    syserr("httpd: invalid max-body '%s'\n", val.c_str());
+                    return 0;
+                }
+                cfg.max_body = (size_t)num;
+            } else if (key == "timeout") {
+                if (!HttpdParseSize(val, num) || num < 1 || num > 3600) {
+                    syserr("httpd: invalid timeout '%s'\n", val.c_str());
+                    return 0;
+                }
+                cfg.io_timeout_ms = num * 1000;
+            } else {
+                syserr("httpd: unknown option '%s'\n", key.c_str());
+                return 0;
+            }
+        }
+    }
+
+    struct in_addr a4;
+    struct in6_addr a6;
+    bool is_v4 = inet_pton(AF_INET, cfg.bind_addr.c_str(), &a4) == 1;
+    bool is_v6 = false;
+    if (!is_v4) {
+        is_v6 = inet_pton(AF_INET6, cfg.bind_addr.c_str(), &a6) == 1;
+    }
+    if (!is_v4 && !is_v6) {
+        syserr("httpd: invalid bind address '%s'\n", cfg.bind_addr.c_str());
+        return 0;
+    }
+
+    int family = is_v4 ? AF_INET : AF_INET6;
+    int lfd = socket(family, SOCK_STREAM, 0);
     if (lfd < 0) {
         fprintf(stderr, "httpd: socket failed (port %lld)\n", port);
         return -1;
@@ -4009,18 +4292,32 @@ int DoHttpd(Context* cx, Node* goalscar, List* module)
     int one = 1;
     setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
 
-    struct sockaddr_in sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sin_family = AF_INET;
-    sa.sin_addr.s_addr = htonl(INADDR_ANY);
-    sa.sin_port = htons((unsigned short)port);
-    if (bind(lfd, (struct sockaddr*)&sa, sizeof(sa)) < 0) {
-        fprintf(stderr, "httpd: bind to port %lld failed: %s\n",
-                port, strerror(errno));
-        close(lfd);
-        return -1;
+    if (is_v4) {
+        struct sockaddr_in sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sin_family = AF_INET;
+        sa.sin_addr = a4;
+        sa.sin_port = htons((unsigned short)port);
+        if (bind(lfd, (struct sockaddr*)&sa, sizeof(sa)) < 0) {
+            fprintf(stderr, "httpd: bind to %s:%lld failed: %s\n",
+                    cfg.bind_addr.c_str(), port, strerror(errno));
+            close(lfd);
+            return -1;
+        }
+    } else {
+        struct sockaddr_in6 sa6;
+        memset(&sa6, 0, sizeof(sa6));
+        sa6.sin6_family = AF_INET6;
+        sa6.sin6_addr = a6;
+        sa6.sin6_port = htons((unsigned short)port);
+        if (bind(lfd, (struct sockaddr*)&sa6, sizeof(sa6)) < 0) {
+            fprintf(stderr, "httpd: bind to %s:%lld failed: %s\n",
+                    cfg.bind_addr.c_str(), port, strerror(errno));
+            close(lfd);
+            return -1;
+        }
     }
-    if (listen(lfd, 64) < 0) {
+    if (listen(lfd, cfg.backlog) < 0) {
         fprintf(stderr, "httpd: listen on port %lld failed: %s\n",
                 port, strerror(errno));
         close(lfd);
@@ -4074,7 +4371,7 @@ int DoHttpd(Context* cx, Node* goalscar, List* module)
             continue;
         }
         for (;;) {
-            struct sockaddr_in peer;
+            struct sockaddr_storage peer;
             socklen_t plen = sizeof(peer);
             int cfd = accept(lfd, (struct sockaddr*)&peer, &plen);
             if (cfd < 0) {
@@ -4083,18 +4380,25 @@ int DoHttpd(Context* cx, Node* goalscar, List* module)
                 break;
             }
             HttpdSetNonblock(cfd);
-            char ip[INET_ADDRSTRLEN];
+            char ip[INET6_ADDRSTRLEN];
             ip[0] = '\0';
-            if (inet_ntop(AF_INET, (void*)&peer.sin_addr, ip, sizeof(ip)) == NULL) {
+            if (peer.ss_family == AF_INET) {
+                inet_ntop(AF_INET, (void*)&((struct sockaddr_in*)&peer)->sin_addr,
+                          ip, sizeof(ip));
+            } else if (peer.ss_family == AF_INET6) {
+                inet_ntop(AF_INET6, (void*)&((struct sockaddr_in6*)&peer)->sin6_addr,
+                          ip, sizeof(ip));
+            }
+            if (ip[0] == '\0') {
                 snprintf(ip, sizeof(ip), "%s", "unknown");
             }
-            int handled = HttpdServeConnection(cx, module, cfd, handler, std::string(ip));
+            long long remaining = (maxreq > 0) ? (maxreq - served) : -1;
+            long long got = HttpdServeConnection(cx, module, cfd, handler,
+                                                 std::string(ip), cfg, remaining);
             close(cfd);
-            if (handled) {
-                served++;
-                if (maxreq > 0 && served >= maxreq) {
-                    break;
-                }
+            served += got;
+            if (maxreq > 0 && served >= maxreq) {
+                break;
             }
         }
     }
@@ -4175,6 +4479,280 @@ int DoUrlDecode(Context* cx, Node* goalscar, List* module)
     Node* env = Nil->Cons(Nil);
     SetEnv(env, nvar);
     ((Undef*)nvar)->Set(mka(dec.c_str()));
+    PushStack(cx, Nil, Nil, env);
+    return 1;
+}
+
+/* -------------------------------------------------------------- */
+/* HTML escape and JSON encoder                                    */
+/* -------------------------------------------------------------- */
+
+int DoHtmlEscape(Context* cx, Node* goalscar, List* module)
+{
+    Node* g = goalscar->Cdr()->Val();
+    if (ListLength(g) != 2) {
+        syserr("usage : <htmlescape VAR STRING>\n");
+        return 0;
+    }
+
+    int rn;
+    Node* nvar = g->Car()->Val();
+    if ((rn = FuncArg(cx, nvar, goalscar, module)) <= 0) {
+        syserr("htmlescape: failed in the evaluation of the argument.\n");
+        return 0;
+    }
+    if (nvar->kind() != UNDEF) {
+        syserr("usage : <htmlescape VAR STRING>\n");
+        return 0;
+    }
+
+    Node* nstr = g->Cdr()->Car()->Val();
+    if ((rn = FuncArg(cx, nstr, goalscar, module)) <= 0) {
+        syserr("htmlescape: failed in the evaluation of the argument.\n");
+        return 0;
+    }
+    if (nstr->kind() != ATOM) {
+        syserr("usage : <htmlescape VAR STRING>\n");
+        return 0;
+    }
+    std::string s;
+    ((Atom*)nstr)->toString(s);
+
+    std::string out;
+    for (size_t i = 0; i < s.size(); i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == 38) {
+            out += "&amp;";
+        } else if (c == 60) {
+            out += "&lt;";
+        } else if (c == 62) {
+            out += "&gt;";
+        } else if (c == 34) {
+            out += "&quot;";
+        } else if (c == 39) {
+            out += "&#39;";
+        } else {
+            out += (char)c;
+        }
+    }
+
+    Node* env = Nil->Cons(Nil);
+    SetEnv(env, nvar);
+    ((Undef*)nvar)->Set(mka(out.c_str()));
+    PushStack(cx, Nil, Nil, env);
+    return 1;
+}
+
+static bool JsonIsNumberLexeme(const std::string& s)
+{
+    size_t i = 0, n = s.size();
+    if (i < n && s[i] == '-') {
+        i++;
+    }
+    if (i >= n) {
+        return false;
+    }
+    if (s[i] == '0') {
+        i++;
+        if (i < n && s[i] >= '0' && s[i] <= '9') {
+            return false;
+        }
+    } else if (s[i] >= '1' && s[i] <= '9') {
+        while (i < n && s[i] >= '0' && s[i] <= '9') {
+            i++;
+        }
+    } else {
+        return false;
+    }
+    if (i < n && s[i] == '.') {
+        i++;
+        if (i >= n || s[i] < '0' || s[i] > '9') {
+            return false;
+        }
+        while (i < n && s[i] >= '0' && s[i] <= '9') {
+            i++;
+        }
+    }
+    if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+        i++;
+        if (i < n && (s[i] == '+' || s[i] == '-')) {
+            i++;
+        }
+        if (i >= n || s[i] < '0' || s[i] > '9') {
+            return false;
+        }
+        while (i < n && s[i] >= '0' && s[i] <= '9') {
+            i++;
+        }
+    }
+    return i == n;
+}
+
+static void JsonAppendEscaped(std::string& out, const std::string& s)
+{
+    out += '"';
+    for (size_t i = 0; i < s.size(); i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == 34) {
+            out += "\\\"";
+        } else if (c == 92) {
+            out += "\\\\";
+        } else if (c == 8) {
+            out += "\\b";
+        } else if (c == 12) {
+            out += "\\f";
+        } else if (c == 10) {
+            out += "\\n";
+        } else if (c == 13) {
+            out += "\\r";
+        } else if (c == 9) {
+            out += "\\t";
+        } else if (c < 0x20) {
+            char buf[8];
+            snprintf(buf, sizeof(buf), "\\u%04x", (unsigned int)c);
+            out += buf;
+        } else {
+            out += (char)c;
+        }
+    }
+    out += '"';
+}
+
+static bool JsonEncodeNode(Node* nd, std::string& out, int depth, std::string& err);
+
+static bool JsonEncodeList(Node* nd, std::string& out, int depth, std::string& err)
+{
+    bool isObj = true;
+    for (Node* n = nd; n->kind() == LIST; n = n->Cdr()) {
+        Node* e = n->Car()->Val();
+        if (e->kind() != LIST) {
+            isObj = false;
+            break;
+        }
+        Node* rest = e->Cdr();
+        if (rest->kind() != LIST || rest->Cdr()->kind() == LIST) {
+            isObj = false;
+            break;
+        }
+        if (e->Car()->Val()->kind() != ATOM) {
+            isObj = false;
+            break;
+        }
+    }
+    if (isObj) {
+        out += '{';
+        bool first = true;
+        for (Node* n = nd; n->kind() == LIST; n = n->Cdr()) {
+            Node* e = n->Car()->Val();
+            std::string key;
+            ((Atom*)e->Car()->Val())->toString(key);
+            if (!first) {
+                out += ',';
+            }
+            first = false;
+            JsonAppendEscaped(out, key);
+            out += ':';
+            if (!JsonEncodeNode(e->Cdr()->Car(), out, depth + 1, err)) {
+                return false;
+            }
+        }
+        out += '}';
+        return true;
+    }
+    Node* tail = nd;
+    while (tail->kind() == LIST) {
+        tail = tail->Cdr();
+    }
+    if (tail != Nil) {
+        err = "improper list";
+        return false;
+    }
+    out += '[';
+    bool first = true;
+    for (Node* n = nd; n->kind() == LIST; n = n->Cdr()) {
+        if (!first) {
+            out += ',';
+        }
+        first = false;
+        if (!JsonEncodeNode(n->Car(), out, depth + 1, err)) {
+            return false;
+        }
+    }
+    out += ']';
+    return true;
+}
+
+static bool JsonEncodeNode(Node* nd, std::string& out, int depth, std::string& err)
+{
+    if (depth > 256) {
+        err = "nesting too deep";
+        return false;
+    }
+    nd = nd->Val();
+    if (nd == NULL) {
+        err = "invalid value";
+        return false;
+    }
+    if (nd == Nil) {
+        out += "[]";
+        return true;
+    }
+    if (nd->kind() == ATOM) {
+        std::string s;
+        ((Atom*)nd)->toString(s);
+        if (s == "true" || s == "false" || s == "null") {
+            out += s;
+            return true;
+        }
+        if (JsonIsNumberLexeme(s)) {
+            out += s;
+            return true;
+        }
+        JsonAppendEscaped(out, s);
+        return true;
+    }
+    if (nd->kind() == LIST) {
+        return JsonEncodeList(nd, out, depth, err);
+    }
+    err = "cannot encode an unbound variable or predicate";
+    return false;
+}
+
+int DoJsonEncode(Context* cx, Node* goalscar, List* module)
+{
+    Node* g = goalscar->Cdr()->Val();
+    if (ListLength(g) != 2) {
+        syserr("usage : <jsonencode VAR TERM>\n");
+        return 0;
+    }
+
+    int rn;
+    Node* nvar = g->Car()->Val();
+    if ((rn = FuncArg(cx, nvar, goalscar, module)) <= 0) {
+        syserr("jsonencode: failed in the evaluation of the argument.\n");
+        return 0;
+    }
+    if (nvar->kind() != UNDEF) {
+        syserr("usage : <jsonencode VAR TERM>\n");
+        return 0;
+    }
+
+    Node* nterm = g->Cdr()->Car()->Val();
+    if ((rn = FuncArg(cx, nterm, goalscar, module)) <= 0) {
+        syserr("jsonencode: failed in the evaluation of the argument.\n");
+        return 0;
+    }
+
+    std::string out;
+    std::string err;
+    if (!JsonEncodeNode(nterm, out, 0, err)) {
+        fprintf(stderr, "jsonencode: %s\n", err.c_str());
+        return -1;
+    }
+
+    Node* env = Nil->Cons(Nil);
+    SetEnv(env, nvar);
+    ((Undef*)nvar)->Set(mka(out.c_str()));
     PushStack(cx, Nil, Nil, env);
     return 1;
 }
