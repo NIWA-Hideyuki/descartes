@@ -633,8 +633,10 @@ Limits and behaviour:
 - Header block including the request line up to 16KiB, 100 headers (431 if exceeded), target up to 8192 bytes, body up to 1MiB (413 if exceeded)
 - Only origin-form targets starting with "/" are accepted (except "*" in "OPTIONS *"); other forms or targets containing control characters or spaces return 400
 - Only Content-Length bodies are supported: any Transfer-Encoding returns 501 (also when Content-Length is present); conflicting Content-Length values return 400
-- HTTP/1.1 requires a Host header; control characters in header values and invalid header names/characters return 400; repeated header names are kept in order in headers (not merged)
+- HTTP/1.1 requires a Host header; only its presence is checked (the value is not validated and duplicate Host headers are not rejected). Control characters in header values and invalid header names/characters return 400; repeated header names are kept in order in headers (not merged)
 - If Content-Length is present, the body is read for methods other than POST/PUT too
+- Responses to HEAD requests carry no body (Content-Length is still sent)
+- The server does not add Date or Server headers automatically
 - Methods: GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS only (others return 405 with an Allow header)
 - Expect: 100-continue is supported; any other Expect value returns 417; folded header lines are rejected (400)
 - When the handler returns 204 or 304, no body is sent and no Content-Length is added (a handler body is discarded)
