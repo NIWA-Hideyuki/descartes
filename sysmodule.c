@@ -155,6 +155,8 @@ int DoOpenW(Context* cx, Node* goalscar, List* module);
 int DoOpenWP(Context* cx, Node* goalscar, List* module);
 int DoHttp(Context* cx, Node* goalscar, List* module);
 int DoUrlEncode(Context* cx, Node* goalscar, List* module);
+int DoJson(Context* cx, Node* goalscar, List* module);
+int DoJsonPath(Context* cx, Node* goalscar, List* module);
 
 int DoGetc(Context* cx, Node* goalscar, List* module);
 int DoPutc(Context* cx, Node* goalscar, List* module);
@@ -846,6 +848,12 @@ int sysmodule(Context* cx, Node* goalscar, Node* goalscdr,
 			return 1;
 		} else if (s == "urlencode") {
 			r = DoUrlEncode(cx, goalscar, module);
+			return 1;
+		} else if (s == "json") {
+			r = DoJson(cx, goalscar, module);
+			return 1;
+		} else if (s == "jsonpath") {
+			r = DoJsonPath(cx, goalscar, module);
 			return 1;
 		} else if (s == "gettime") {
 			r = GetTime(cx, goalscar, module);
@@ -3257,6 +3265,575 @@ int DoUrlEncode(Context* cx, Node* goalscar, List* module)
 	Node* env = Nil->Cons(Nil);
 	SetEnv(env, nvar);
 	((Undef*)nvar)->Set(mka(enc.c_str()));
+	PushStack(cx, Nil, Nil, env);
+	return 1;
+}
+
+/* -------------------------------------------------------------- */
+/* JSON parser: <json VAR STRING> / <jsonpath VAR JSON PATH>       */
+/* -------------------------------------------------------------- */
+
+#define JSON_MAX_DEPTH 256
+
+static void JsonUtf8Append(std::string& out, unsigned long cp)
+{
+	if (cp <= 0x7F) {
+		out += (char)cp;
+	} else if (cp <= 0x7FF) {
+		out += (char)(0xC0 | (cp >> 6));
+		out += (char)(0x80 | (cp & 0x3F));
+	} else if (cp <= 0xFFFF) {
+		out += (char)(0xE0 | (cp >> 12));
+		out += (char)(0x80 | ((cp >> 6) & 0x3F));
+		out += (char)(0x80 | (cp & 0x3F));
+	} else if (cp <= 0x10FFFF) {
+		out += (char)(0xF0 | (cp >> 18));
+		out += (char)(0x80 | ((cp >> 12) & 0x3F));
+		out += (char)(0x80 | ((cp >> 6) & 0x3F));
+		out += (char)(0x80 | (cp & 0x3F));
+	}
+}
+
+struct JsonCursor {
+	const std::string& s;
+	size_t pos;
+	int depth;
+	std::string err;
+
+	JsonCursor(const std::string& src) : s(src), pos(0), depth(0) {}
+
+	void skipws()
+	{
+		while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\t' ||
+						s[pos] == '\n' || s[pos] == '\r')) {
+			pos++;
+		}
+	}
+
+	void fail(const char* msg)
+	{
+		if (err.empty()) {
+			err = msg;
+		}
+	}
+
+	bool hex4(unsigned long& out)
+	{
+		if (pos + 4 > s.size()) {
+			fail("incomplete unicode escape");
+			return false;
+		}
+		out = 0;
+		for (int i = 0; i < 4; i++) {
+			char c = s[pos++];
+			out <<= 4;
+			if (c >= '0' && c <= '9') {
+				out |= (unsigned long)(c - '0');
+			} else if (c >= 'a' && c <= 'f') {
+				out |= (unsigned long)(c - 'a' + 10);
+			} else if (c >= 'A' && c <= 'F') {
+				out |= (unsigned long)(c - 'A' + 10);
+			} else {
+				fail("invalid unicode escape");
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool parseString(std::string& out)
+	{
+		// the opening '"' is already consumed
+		while (pos < s.size()) {
+			unsigned char c = (unsigned char)s[pos++];
+			if (c == '"') {
+				return true;
+			}
+			if (c < 0x20) {
+				fail("control character in string");
+				return false;
+			}
+			if (c != '\\') {
+				out += (char)c;
+				continue;
+			}
+			if (pos >= s.size()) {
+				break;
+			}
+			char e = s[pos++];
+			switch (e) {
+			case '"': out += '"'; break;
+			case '\\': out += '\\'; break;
+			case '/': out += '/'; break;
+			case 'b': out += '\b'; break;
+			case 'f': out += '\f'; break;
+			case 'n': out += '\n'; break;
+			case 'r': out += '\r'; break;
+			case 't': out += '\t'; break;
+			case 'u': {
+				unsigned long cp;
+				if (!hex4(cp)) {
+					return false;
+				}
+				if (cp >= 0xD800 && cp <= 0xDBFF) {
+					if (pos + 1 < s.size() && s[pos] == '\\' && s[pos+1] == 'u') {
+						size_t save = pos;
+						pos += 2;
+						unsigned long lo;
+						if (!hex4(lo)) {
+							return false;
+						}
+						if (lo >= 0xDC00 && lo <= 0xDFFF) {
+							cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+						} else {
+							pos = save;
+							cp = 0xFFFD;
+						}
+					} else {
+						cp = 0xFFFD;
+					}
+				} else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+					cp = 0xFFFD;
+				}
+				if (cp == 0) {
+					fail("NUL character is not supported in a string");
+					return false;
+				}
+				JsonUtf8Append(out, cp);
+				break;
+			}
+			default:
+				fail("invalid escape sequence in string");
+				return false;
+			}
+		}
+		fail("unterminated string");
+		return false;
+	}
+
+	Node* parseNumber()
+	{
+		size_t start = pos;
+		if (pos < s.size() && s[pos] == '-') {
+			pos++;
+		}
+		if (pos >= s.size()) {
+			fail("invalid number");
+			return NULL;
+		}
+		if (s[pos] == '0') {
+			pos++;
+			if (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') {
+				fail("leading zero in number");
+				return NULL;
+			}
+		} else if (s[pos] >= '1' && s[pos] <= '9') {
+			while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') {
+				pos++;
+			}
+		} else {
+			fail("invalid number");
+			return NULL;
+		}
+		bool isint = true;
+		if (pos < s.size() && s[pos] == '.') {
+			isint = false;
+			pos++;
+			if (pos >= s.size() || s[pos] < '0' || s[pos] > '9') {
+				fail("missing digits after decimal point");
+				return NULL;
+			}
+			while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') {
+				pos++;
+			}
+		}
+		if (pos < s.size() && (s[pos] == 'e' || s[pos] == 'E')) {
+			isint = false;
+			pos++;
+			if (pos < s.size() && (s[pos] == '+' || s[pos] == '-')) {
+				pos++;
+			}
+			if (pos >= s.size() || s[pos] < '0' || s[pos] > '9') {
+				fail("missing digits in exponent");
+				return NULL;
+			}
+			while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') {
+				pos++;
+			}
+		}
+		std::string lex = s.substr(start, pos - start);
+		if (isint) {
+			errno = 0;
+			char* ep = NULL;
+			long long v = strtoll(lex.c_str(), &ep, 10);
+			if (errno != ERANGE && ep != NULL && *ep == 0) {
+				return mka(v);
+			}
+		}
+		errno = 0;
+		char* ep = NULL;
+		long double d = strtold(lex.c_str(), &ep);
+		if (errno != ERANGE && ep != NULL && *ep == 0) {
+			return mka(d);
+		}
+		return mka(lex.c_str());
+	}
+
+	Node* parseArray()
+	{
+		if (depth >= JSON_MAX_DEPTH) {
+			fail("nesting too deep");
+			return NULL;
+		}
+		depth++;
+		std::vector<Node*> vals;
+		bool ok = true;
+		skipws();
+		if (pos < s.size() && s[pos] == ']') {
+			pos++;
+		} else {
+			for (;;) {
+				Node* v = parseValue();
+				if (v == NULL) {
+					ok = false;
+					break;
+				}
+				vals.push_back(v);
+				skipws();
+				if (pos >= s.size()) {
+					fail("unterminated array");
+					ok = false;
+					break;
+				}
+				if (s[pos] == ',') {
+					pos++;
+					continue;
+				}
+				if (s[pos] == ']') {
+					pos++;
+					break;
+				}
+				fail("expected ',' or ']' in array");
+				ok = false;
+				break;
+			}
+		}
+		depth--;
+		if (!ok) {
+			return NULL;
+		}
+		Node* list = Nil;
+		for (size_t i = vals.size(); i > 0; i--) {
+			list = Cons(vals[i-1], list);
+		}
+		return list;
+	}
+
+	Node* parseObject()
+	{
+		if (depth >= JSON_MAX_DEPTH) {
+			fail("nesting too deep");
+			return NULL;
+		}
+		depth++;
+		std::vector<Node*> pairs;
+		bool ok = true;
+		skipws();
+		if (pos < s.size() && s[pos] == '}') {
+			pos++;
+		} else {
+			for (;;) {
+				skipws();
+				if (pos >= s.size() || s[pos] != '"') {
+					fail("expected string key in object");
+					ok = false;
+					break;
+				}
+				pos++;
+				std::string key;
+				if (!parseString(key)) {
+					ok = false;
+					break;
+				}
+				skipws();
+				if (pos >= s.size() || s[pos] != ':') {
+					fail("expected ':' after object key");
+					ok = false;
+					break;
+				}
+				pos++;
+				Node* v = parseValue();
+				if (v == NULL) {
+					ok = false;
+					break;
+				}
+				pairs.push_back(MkList(mka(key.c_str()), v));
+				skipws();
+				if (pos >= s.size()) {
+					fail("unterminated object");
+					ok = false;
+					break;
+				}
+				if (s[pos] == ',') {
+					pos++;
+					continue;
+				}
+				if (s[pos] == '}') {
+					pos++;
+					break;
+				}
+				fail("expected ',' or '}' in object");
+				ok = false;
+				break;
+			}
+		}
+		depth--;
+		if (!ok) {
+			return NULL;
+		}
+		Node* list = Nil;
+		for (size_t i = pairs.size(); i > 0; i--) {
+			list = Cons(pairs[i-1], list);
+		}
+		return list;
+	}
+
+	Node* parseValue()
+	{
+		skipws();
+		if (pos >= s.size()) {
+			fail("unexpected end of input");
+			return NULL;
+		}
+		char c = s[pos];
+		if (c == '{') {
+			pos++;
+			return parseObject();
+		}
+		if (c == '[') {
+			pos++;
+			return parseArray();
+		}
+		if (c == '"') {
+			pos++;
+			std::string out;
+			if (!parseString(out)) {
+				return NULL;
+			}
+			return mka(out.c_str());
+		}
+		if (c == 't' && s.compare(pos, 4, "true") == 0) {
+			pos += 4;
+			return mka("true");
+		}
+		if (c == 'f' && s.compare(pos, 5, "false") == 0) {
+			pos += 5;
+			return mka("false");
+		}
+		if (c == 'n' && s.compare(pos, 4, "null") == 0) {
+			pos += 4;
+			return mka("null");
+		}
+		if (c == '-' || (c >= '0' && c <= '9')) {
+			return parseNumber();
+		}
+		fail("unexpected character");
+		return NULL;
+	}
+};
+
+static Node* JsonParse(const std::string& src, std::string& err, size_t& epos)
+{
+	JsonCursor jc(src);
+	Node* v = jc.parseValue();
+	if (v == NULL) {
+		err = jc.err.empty() ? "parse error" : jc.err;
+		epos = jc.pos;
+		return NULL;
+	}
+	jc.skipws();
+	if (jc.pos != src.size()) {
+		err = "unexpected characters after JSON value";
+		epos = jc.pos;
+		return NULL;
+	}
+	return v;
+}
+
+int DoJson(Context* cx, Node* goalscar, List* module)
+{
+	Node* g = goalscar->Cdr()->Val();
+	if (ListLength(g) != 2) {
+		syserr("usage : <json VAR STRING>\n");
+		return 0;
+	}
+
+	int rn;
+	Node* nvar = g->Car()->Val();
+	if ((rn = FuncArg(cx, nvar, goalscar, module)) <= 0) {
+		syserr("json: failed in the evaluation of the argument.\n");
+		return 0;
+	}
+	if (nvar->kind() != UNDEF) {
+		syserr("usage : <json VAR STRING>\n");
+		return 0;
+	}
+
+	Node* nstr = g->Cdr()->Car()->Val();
+	if ((rn = FuncArg(cx, nstr, goalscar, module)) <= 0) {
+		syserr("json: failed in the evaluation of the argument.\n");
+		return 0;
+	}
+	if (nstr->kind() != ATOM) {
+		syserr("usage : <json VAR STRING>\n");
+		return 0;
+	}
+	std::string src;
+	((Atom*)nstr)->toString(src);
+
+	std::string err;
+	size_t epos = 0;
+	Node* v = JsonParse(src, err, epos);
+	if (v == NULL) {
+		fprintf(stderr, "json: parse error at byte %lu: %s\n",
+				(unsigned long)epos, err.c_str());
+		return -1;
+	}
+
+	Node* env = Nil->Cons(Nil);
+	SetEnv(env, nvar);
+	((Undef*)nvar)->Set(v);
+	PushStack(cx, Nil, Nil, env);
+	return 1;
+}
+
+static int JsonIndexAtom(Node* step, long long& idx)
+{
+	if (step == NULL || step->kind() != ATOM) {
+		return 0;
+	}
+	std::string s;
+	((Atom*)step)->toString(s);
+	if (s.empty() || s.size() > 18) {
+		return 0;
+	}
+	for (size_t i = 0; i < s.size(); i++) {
+		if (s[i] < '0' || s[i] > '9') {
+			return 0;
+		}
+	}
+	idx = strtoll(s.c_str(), NULL, 10);
+	return 1;
+}
+
+static Node* JsonObjectGet(Node* obj, Node* key)
+{
+	for (Node* n = obj; n->kind() == LIST; n = n->Cdr()) {
+		Node* entry = n->Car()->Val();
+		if (entry->kind() != LIST) {
+			continue;
+		}
+		Node* k = entry->Car()->Val();
+		if (k->kind() != ATOM) {
+			continue;
+		}
+		if (k->Eq(key->Val())) {
+			Node* rest = entry->Cdr();
+			if (rest->kind() != LIST) {
+				return NULL;
+			}
+			return rest->Car()->Val();
+		}
+	}
+	return NULL;
+}
+
+static Node* JsonArrayGet(Node* arr, long long idx)
+{
+	Node* n = arr;
+	for (long long i = 0; i < idx; i++) {
+		if (n->kind() != LIST) {
+			return NULL;
+		}
+		n = n->Cdr();
+	}
+	if (n->kind() != LIST) {
+		return NULL;
+	}
+	return n->Car()->Val();
+}
+
+int DoJsonPath(Context* cx, Node* goalscar, List* module)
+{
+	Node* g = goalscar->Cdr()->Val();
+	if (ListLength(g) != 3) {
+		syserr("usage : <jsonpath VAR JSON PATH>\n");
+		return 0;
+	}
+
+	int rn;
+	Node* nvar = g->Car()->Val();
+	if ((rn = FuncArg(cx, nvar, goalscar, module)) <= 0) {
+		syserr("jsonpath: failed in the evaluation of the argument.\n");
+		return 0;
+	}
+	if (nvar->kind() != UNDEF) {
+		syserr("usage : <jsonpath VAR JSON PATH>\n");
+		return 0;
+	}
+
+	Node* njson = g->Cdr()->Car()->Val();
+	if ((rn = FuncArg(cx, njson, goalscar, module)) <= 0) {
+		syserr("jsonpath: failed in the evaluation of the argument.\n");
+		return 0;
+	}
+
+	Node* npath = g->Cdr()->Cdr()->Car()->Val();
+	if ((rn = FuncArg(cx, npath, goalscar, module)) <= 0) {
+		syserr("jsonpath: failed in the evaluation of the argument.\n");
+		return 0;
+	}
+	if (npath->kind() == ATOM) {
+		if (npath != Nil) {
+			syserr("usage : <jsonpath VAR JSON PATH>\n");
+			return 0;
+		}
+	} else if (npath->kind() != LIST) {
+		syserr("usage : <jsonpath VAR JSON PATH>\n");
+		return 0;
+	}
+
+	Node* cur = njson->Val();
+	Node* p = npath;
+	while (p->kind() == LIST) {
+		Node* step = p->Car()->Val();
+		if (step->kind() != ATOM) {
+			syserr("usage : <jsonpath VAR JSON PATH>\n");
+			return 0;
+		}
+		Node* next = NULL;
+		if (cur->kind() == LIST) {
+			long long idx;
+			if (JsonIndexAtom(step, idx)) {
+				next = JsonArrayGet(cur, idx);
+			} else {
+				next = JsonObjectGet(cur, step);
+			}
+		}
+		if (next == NULL) {
+			return -1;
+		}
+		cur = next->Val();
+		p = p->Cdr();
+	}
+	if (p->kind() != ATOM) {
+		syserr("usage : <jsonpath VAR JSON PATH>\n");
+		return 0;
+	}
+
+	Node* env = Nil->Cons(Nil);
+	SetEnv(env, nvar);
+	((Undef*)nvar)->Set(cur);
 	PushStack(cx, Nil, Nil, env);
 	return 1;
 }

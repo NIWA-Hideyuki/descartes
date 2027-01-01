@@ -620,6 +620,42 @@ $ descartes --net-allow api.github.com program.car
 
 Percent-encodes STRING for use in a URL query and sets it to VAR. Alphanumerics and - _ . ~ are kept as-is.
 
+### `::sys <json VAR STRING>`
+
+Parses a JSON string and sets VAR to the data.
+
+- An object becomes a list of (key value) pairs, e.g. `{"a":1,"b":2}` becomes `(("a" 1) ("b" 2))`. An empty object becomes `()`. If a key is repeated, all pairs are kept in input order (<findlist> returns the first one).
+- An array becomes a list of values, e.g. `[1,"x"]` becomes `(1 "x")`. An empty array becomes `()`.
+- A string becomes a string atom (the escapes `\"` `\\` `\/` `\b` `\f` `\n` `\r` `\t` and `\uXXXX` are decoded).
+- A number becomes a numeric atom (integers as integers, fractions and exponents as floating point).
+- A number that overflows is kept as a string atom holding its original text.
+- true, false and null become atoms named true, false and null.
+
+On malformed JSON it returns unknown and prints the reason to standard error. Nesting is limited to 256 levels.
+
+Example:
+
+```
+? ::sys <json #v '{"name":"descartes","tags":["logic","prolog"]}'>
+  ::sys <findlist #p "name" #v>
+  ::sys <cadr #name #p>
+  ::sys <writenl #name>;
+```
+
+### `::sys <jsonpath VAR JSON PATH>`
+
+Looks up the value addressed by PATH in JSON data produced by `<json>` (or data of the same shape) and sets VAR to it. PATH is a list whose elements are object keys (strings) or array indices (0-based numbers).
+
+Digits-only path elements are treated as array indices. Use `<findlist>` to look up an object key that consists only of digits. When the path is not found the predicate returns unknown. The empty path `()` returns the whole data.
+
+Example:
+
+```
+? ::sys <json #v '{"choices":[{"message":{"content":"hello"}}]}'>
+  ::sys <jsonpath #c #v ("choices" 0 "message" "content")>
+  ::sys <writenl #c>;
+```
+
 ### `::sys <gettime VAR>`
 
 The present time is set as a variable by a micro second bit.

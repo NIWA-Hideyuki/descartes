@@ -259,6 +259,45 @@
 <test31 http>
 	::sys<writenl test31 http OK>;
 
+// test json and jsonpath
+<test32 json>
+	::sys <json #v '{"a":1,"b":[1,2.5,"x",true,false,null],"d":"hi\u3042","s":"a\"b\\c\/d"}'> <!>
+	::sys <findlist #p "a" #v> <!>
+	::sys <cadr #a #p> <!>
+	::sys <eq #a 1> <!>
+	::sys <jsonpath #b #v ("b" 2)> <!>
+	::sys <eq #b "x"> <!>
+	::sys <jsonpath #n #v ("b" 1)> <!>
+	::sys <eq #n 2.5> <!>
+	::sys <jsonpath #d #v ("d")> <!>
+	::sys <eq #d "hiあ"> <!>
+	::sys <jsonpath #s #v ("s")> <!>
+	::sys <eq #s 'a"b\c/d'> <!>
+	::sys <jsonpath #t #v ("b" 3)> <!>
+	::sys <eq #t true> <!>
+	::sys <jsonpath #z #v ("b" 5)> <!>
+	::sys <eq #z null> <!>
+	::sys<writenl test32 json OK>;
+<test32 json>
+	::sys<writenl test32 json "*NG*">;
+
+<test33 jsonpath>
+	::sys <json #v '{"a":{"b":[10,{"c":"deep"}]},"0":"zero"}'> <!>
+	::sys <jsonpath #x #v ("a" "b" 1 "c")> <!>
+	::sys <eq #x "deep"> <!>
+	::sys <jsonpath #y #v ()> <!>
+	::sys <eq #y #v> <!>
+	::sys <jsonpath #m #v ("a" "missing")> <!>
+	::sys<writenl test33 jsonpath "*NG*">;
+<test33 jsonpath>
+	::sys<writenl test33 jsonpath OK>;
+
+<test34 json>
+	::sys <json #v '{bad}'> <!>
+	::sys<writenl test34 json "*NG*">;
+<test34 json>
+	::sys<writenl test34 json OK>;
+
 ?<test1 append>
  <test2 append>
  <test3 reverse>
@@ -289,6 +328,9 @@
  <test29 http>
  <test30 http>
  <test31 http>
+ <test32 json>
+ <test33 jsonpath>
+ <test34 json>
 ;
 
 

@@ -967,6 +967,24 @@ int HelpPrint(std::string s)
 		printf("	Percent-encodes STRING for a URL query and sets it to VAR.\n");
 		printf("	Unreserved characters A-Z a-z 0-9 - _ . ~ are kept as-is.\n");
 		printf("\n");
+	} else if ((s == "json") ) { 
+		printf("::sys <json VAR STRING>\n");
+		printf("\n");
+		printf("\tParses a JSON string and sets VAR to the data. Objects become\n");
+		printf("\tlists of (key value) pairs, arrays become lists, strings and\n");
+		printf("\tnumbers become atoms, and true, false and null become atoms\n");
+		printf("\tof the same names. On malformed JSON it returns unknown and\n");
+		printf("\tprints the reason to standard error. Nesting is limited to\n");
+		printf("\t256 levels.\n");
+		printf("\n");
+	} else if ((s == "jsonpath") ) { 
+		printf("::sys <jsonpath VAR JSON PATH>\n");
+		printf("\n");
+		printf("\tLooks up the value addressed by PATH in JSON data. PATH is a\n");
+		printf("\tlist of object keys (strings) and 0-based array indices\n");
+		printf("\t(numbers). Digits-only elements index arrays. Returns unknown\n");
+		printf("\twhen the path is not found.\n");
+		printf("\n");
 	} else if ((s == "image") ) { 
 		printf("::sys <image VAR COMPLEX>\n");
 		printf("\n");
@@ -2510,6 +2528,8 @@ int HelpSysCmd()
 	printf("openwp, ");
 	printf("http, ");
 	printf("urlencode, ");
+	printf("json, ");
+	printf("jsonpath, ");
 	printf("gettime, ");
 	printf("time, ");
 	printf("date, ");
@@ -3953,6 +3973,22 @@ int HelpSys(const char* name)
 	printf("\n");
 	printf("	Percent-encodes STRING for a URL query and sets it to VAR.\n");
 	printf("	Unreserved characters A-Z a-z 0-9 - _ . ~ are kept as-is.\n");
+	printf("\n");
+	printf("::sys <json VAR STRING>\n");
+	printf("\n");
+	printf("\tParses a JSON string and sets VAR to the data. Objects become\n");
+	printf("\tlists of (key value) pairs, arrays become lists, strings and\n");
+	printf("\tnumbers become atoms, and true, false and null become atoms\n");
+	printf("\tof the same names. On malformed JSON it returns unknown and\n");
+	printf("\tprints the reason to standard error. Nesting is limited to\n");
+	printf("\t256 levels.\n");
+	printf("\n");
+	printf("::sys <jsonpath VAR JSON PATH>\n");
+	printf("\n");
+	printf("\tLooks up the value addressed by PATH in JSON data. PATH is a\n");
+	printf("\tlist of object keys (strings) and 0-based array indices\n");
+	printf("\t(numbers). Digits-only elements index arrays. Returns unknown\n");
+	printf("\twhen the path is not found.\n");
 	printf("\n");
 	printf("::sys <gettime VAR>\n");
 	printf("\n");

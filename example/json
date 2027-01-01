@@ -1,0 +1,19 @@
+/*
+ * JSON parser example.
+ *
+ *   $ descartes example/json
+ *
+ * <json> parses a JSON string into descartes data:
+ *   object -> list of (key value) pairs, array -> list,
+ *   string / number / true / false / null -> atoms.
+ * <jsonpath> picks a value by a path of object keys and array indices.
+ */
+
+? ::sys <json #data '{"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"Hello!"}}],"usage":{"total_tokens":12}}'>
+  ::sys <jsonpath #content #data ("choices" 0 "message" "content")>
+  ::sys <jsonpath #tokens #data ("usage" "total_tokens")>
+  ::sys <findlist #pair "model" #data>
+  ::sys <cadr #model #pair>
+  ::sys <writenl "model:   " #model>
+  ::sys <writenl "content: " #content>
+  ::sys <writenl "tokens:  " #tokens>;
