@@ -624,7 +624,7 @@ OPTIONS (optional) is a list of (key value) pairs; `()` uses all defaults.
 - "tls-cert": PEM server certificate file; enables TLS when given (requires "tls-key")
 - "tls-key": PEM private key file
 
-TLS uses libssl.so.3 or libssl.so loaded at run time with dlopen (no OpenSSL headers or link flags are needed at build time). If the library is missing or the certificate/key cannot be loaded, it is a usage error. A TLS listener does not accept plain HTTP connections.
+TLS uses libssl.so.3 or libssl.so (on Windows libssl-3-x64.dll etc.) loaded at run time with dlopen/LoadLibrary (no OpenSSL headers or link flags are needed at build time). If the library is missing or the certificate/key cannot be loaded, it is a usage error. A TLS listener does not accept plain HTTP connections.
 
 HANDLER is an atom naming a predicate. For each request the server calls `<HANDLER REQUEST RESPONSE>`. The handler must unify RESPONSE with `(STATUS HEADERS BODY)`:
 
@@ -662,7 +662,7 @@ Limits and behaviour:
 - If the handler fails, returns an invalid response, or raises syserr inside the handler (e.g. an argument usage error), 500 Internal Server Error is sent and the reason is printed to standard error; the server keeps running
 - HTTPS is not supported unless tls-cert/tls-key are given; terminate TLS with nginx/Caddy in front or enable TLS with those options
 - SIGINT and SIGTERM perform a graceful shutdown: stop accepting new connections, finish the current handler and response, close idle keep-alive connections, then return true (a running handler is waited for)
-- Not supported on Windows
+- Works on Windows too (built with mingw-w64 via Makefile.mingw64, using Winsock2). On Windows only workers=1 is supported (workers > 1 is a usage error) and SIGINT/SIGTERM are handled through the C runtime signal().
 
 Example:
 
@@ -728,7 +728,7 @@ Reads the file under ROOT addressed by PATH and unifies VAR with the response te
 - Success: 200 with Content-Type from the extension (html/css/js/json/txt/xml/svg/png/jpg/gif/ico/webp/wasm/pdf, otherwise application/octet-stream), `X-Content-Type-Options: nosniff`, and the file body
 - Missing file: 404 / outside ROOT or unreadable: 403 / larger than 16MiB: 413
 - Files containing NUL bytes (binary) cannot be represented as string atoms and return 415
-- Not supported on Windows
+- Works on Windows too (symlinks and junctions are resolved with GetFinalPathNameByHandleA and escapes outside ROOT return 403)
 
 ### `::sys <cookieparse VAR STRING>`
 

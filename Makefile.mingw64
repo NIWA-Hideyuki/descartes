@@ -1,0 +1,41 @@
+# Cross-compile descartes for 64-bit Windows with mingw-w64.
+#
+# Usage (from the top of the source tree):
+#   make -f Makefile.mingw64
+#
+# Output: win64/descartes.exe (static executable, Winsock2 httpd).
+# Override the compiler with: make -f Makefile.mingw64 MINGW_CXX=...
+#
+# Note: ncurses/readline are not used on Windows (the sources disable them
+# under __MINGW32__). config.h is used as-is; HAVE_LIBNCURSES/HAVE_LIBREADLINE
+# definitions are harmless on MinGW.
+
+MINGW_CXX ?= x86_64-w64-mingw32-g++
+WIN64_DIR = win64
+WIN64_CFLAGS = -DHAVE_CONFIG_H -I. -g -O2
+WIN64_LDFLAGS = -static
+WIN64_LIBS = -lws2_32
+
+SOURCES = pl.c pllex.c unify.c bin_node.c gc.c var.c pred.c syserr.c builtin.c \
+	expression.c context.c module.c let.c regex.c token.c func.c timeout.c \
+	utf8.c euc.c sjis.c code.c help.c mkstemp.c cwd.c sysmodule.c format.c \
+	sleep.c complx.c lisp.c compiler.c matrix.c ncurlib.c lib_include.c \
+	opcall.c server.c client.c proc.c generator.c checkreserved.c
+
+OBJECTS = $(addprefix $(WIN64_DIR)/,$(SOURCES:.c=.o))
+
+all: $(WIN64_DIR)/descartes.exe
+
+$(WIN64_DIR):
+	mkdir -p $(WIN64_DIR)
+
+$(WIN64_DIR)/%.o: %.c | $(WIN64_DIR)
+	$(MINGW_CXX) $(WIN64_CFLAGS) -c $< -o $@
+
+$(WIN64_DIR)/descartes.exe: $(OBJECTS)
+	$(MINGW_CXX) $(WIN64_CFLAGS) $(WIN64_LDFLAGS) -o $@ $(OBJECTS) $(WIN64_LIBS)
+
+clean:
+	rm -rf $(WIN64_DIR)
+
+.PHONY: all clean

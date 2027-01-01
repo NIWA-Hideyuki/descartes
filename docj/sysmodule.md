@@ -632,7 +632,7 @@ HTTP サーバを起動します。既定では IPv4 の 0.0.0.0:ポート で�
 - "tls-cert": PEM 形式のサーバ証明書ファイル。指定すると待受けを TLS にします（"tls-key" と両方必要）
 - "tls-key": PEM 形式の秘密鍵ファイル
 
-TLS は実行時に libssl.so.3 または libssl.so を dlopen して使用します（ビルド時の OpenSSL ヘッダやリンクは不要）。ライブラリが見つからない場合や証明書・鍵の読み込みに失敗した場合は usage エラーになります。TLS の待受けでは平文 HTTP の接続は受け付けません。
+TLS は実行時に libssl.so.3 または libssl.so（Windows では libssl-3-x64.dll など）を dlopen/LoadLibrary して使用します（ビルド時の OpenSSL ヘッダやリンクは不要）。ライブラリが見つからない場合や証明書・鍵の読み込みに失敗した場合は usage エラーになります。TLS の待受けでは平文 HTTP の接続は受け付けません。
 
 ハンドラは述語名のアトムで指定し、リクエストごとに `<ハンドラ リクエスト レスポンス>` の形で呼び出されます。ハンドラはレスポンス変数を `(ステータス ヘッダ ボディ)` に単一化します。
 
@@ -670,7 +670,7 @@ TLS は実行時に libssl.so.3 または libssl.so を dlopen して使用し�
 - ハンドラが失敗した場合、不正なレスポンスを返した場合、またはハンドラ内で syserr を起こす誤り（引数の usage エラーなど）が発生した場合は 500 Internal Server Error を返し、理由を標準エラー出力に表示します。サーバはそのまま動作を続けます
 - tls-cert/tls-key を指定しない限り HTTPS には対応しません。TLS は前段の nginx/Caddy などで終端するか、tls-cert/tls-key オプションを使用してください
 - SIGINT と SIGTERM は graceful shutdown として扱います。新しい接続の受付を止め、処理中のハンドラと応答を終わらせ、keep-alive の待機中接続を閉じてから true で終了します（ハンドラの実行中は終了を待ちます）
-- Windows では未対応です
+- Windows でも動作します（mingw-w64 の Makefile.mingw64 でビルド、Winsock2 使用）。Windows では workers は 1 のみ（2 以上は usage エラー）、SIGINT/SIGTERM は C ランタイムの signal() で処理します。
 
 例:
 
@@ -736,7 +736,7 @@ ROOT ディレクトリの下で PATH に対応するファイルを読み、レ
 - 成功: 200、Content-Type（拡張子から判定: html/css/js/json/txt/xml/svg/png/jpg/gif/ico/webp/wasm/pdf、その他は application/octet-stream）、`X-Content-Type-Options: nosniff`、ファイル内容
 - 見つからない: 404　/　ROOT 外・権限なし: 403　/　16MiB 超: 413
 - NUL バイトを含むファイル（バイナリ）は文字列アトムで扱えないため 415 を返します
-- Windows では未対応です
+- Windows でも動作します（GetFinalPathNameByHandleA でシンボリックリンク等を解決して root 外を拒否）
 
 ### `::sys <cookieparse 変数 文字列>`
 

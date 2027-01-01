@@ -20,6 +20,8 @@
 #ifndef __SYSMODULE_H
 #define __SYSMODULE_H
 
+#include <time.h>
+
 
 // program start time
 struct ProgTime {

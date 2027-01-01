@@ -50,6 +50,9 @@ descartes-src-0.22.0.tar.gz　
 	$ make -f Makefile.cygwin
     Mingwでは、以下のようにcygwin上でコンパイルします。
 	$ make -f Makefile.mingw
+    mingw-w64 (x86_64-w64-mingw32-g++) をLinux上で使う場合:
+	$ make -f Makefile.mingw64
+	(win64/descartes.exe ができます)
     OpenSolarisでは、イカのようにコンパイルします。
         $ make -f Makefile.sol
 

@@ -976,7 +976,7 @@ int HelpPrint(std::string s)
 		printf("\tDefaults: 0.0.0.0, 64, 100, 16KiB, 1MiB, 10s. Also: workers, access-log, tls-cert, tls-key.\n");
 		printf("\tSequential by default (workers N runs N processes); SIGINT/SIGTERM stop gracefully.\n");
 		printf("\tTLS uses libssl via dlopen; streaming/WebSocket: httpstream*, wsaccept/wssend/wsrecv.\n");
-		printf("\t(It does not operate on Windows.)\n");
+		printf("\tWindows: Winsock2 build (workers=1 only); TLS needs libssl DLL.\n");
 		printf("\n");
 	} else if ((s == "urlencode") ) { 
 		printf("::sys <urlencode VAR STRING>\n");
@@ -4084,7 +4084,7 @@ int HelpSys(const char* name)
 	printf("\tDefaults: 0.0.0.0, 64, 100, 16KiB, 1MiB, 10s. Also: workers, access-log, tls-cert, tls-key.\n");
 	printf("\tSequential by default (workers N runs N processes); SIGINT/SIGTERM stop gracefully.\n");
 	printf("\tTLS uses libssl via dlopen; streaming/WebSocket: httpstream*, wsaccept/wssend/wsrecv.\n");
-	printf("\t(It does not operate on Windows.)\n");
+	printf("\tWindows: Winsock2 build (workers=1 only); TLS needs libssl DLL.\n");
 	printf("\n");
 	printf("::sys <urlencode VAR STRING>\n");
 	printf("\n");
