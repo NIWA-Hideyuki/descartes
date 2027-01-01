@@ -6,9 +6,10 @@
  *   $ curl 'http://127.0.0.1:8081/greet?name=descartes%20taro'
  *
  * Parses ?name=VALUE with <split>, converts '+' to a space (browser
- * form encoding) and percent-decodes with <urldecode>, then builds HTML
- * with <concat>. Press Ctrl-C to stop. See docj/sysmodule.md for the
- * <httpd> request/response format.
+ * form encoding) and percent-decodes with <urldecode>. The value is
+ * HTML-escaped with <gsub> before being embedded in the HTML built by
+ * <concat>. Press Ctrl-C to stop. See docj/sysmodule.md for the <httpd>
+ * request/response format.
  */
 
 <greet #req #res>
@@ -25,7 +26,12 @@
       <is #key "name">
       ::sys <gsub "[+]" #raw " " #raw2>
       ::sys <urldecode #name #raw2>
-      ::sys <concat #html ("<!doctype html><title>hello</title><p>Hello, " #name "!</p>")>
+      ::sys <gsub "[&]" #name "&amp;" #h1>
+      ::sys <gsub "[<]" #h1 "&lt;" #h2>
+      ::sys <gsub "[>]" #h2 "&gt;" #h3>
+      ::sys <gsub '["]' #h3 "&quot;" #h4>
+      ::sys <gsub "[']" #h4 "&#39;" #h5>
+      ::sys <concat #html ("<!doctype html><title>hello</title><p>Hello, " #h5 "!</p>")>
       <is #res (200 ("Content-Type: text/html; charset=utf-8") #html)>
     |
       <is #res (404 ("Content-Type: text/plain; charset=utf-8") "Not Found")>
