@@ -1,0 +1,27 @@
+/*
+ * HTTPS POST + JSON parsing example.
+ *
+ *   $ descartes --net-allow httpbin.org example/http-json
+ *
+ * Reads one line from stdin as the prompt, sends an OpenAI-style chat
+ * request body to httpbin.org/post (which echoes the JSON back), then
+ * parses the response with <json> and pulls a field out with <jsonpath>.
+ *
+ * To call a real LLM API, replace the URL with
+ * https://api.openai.com/v1/chat/completions, use
+ * --net-allow api.openai.com, and set the Authorization header.
+ * Without --net-allow all network access is denied.
+ */
+
+? ::sys <getline #prompt>
+  ::sys <concat #body
+          ('{"model":"gpt-4o-mini","messages":[{"role":"user","content":"'
+           #prompt '"}],"temperature":0}')>
+  ::sys <http POST "https://httpbin.org/post"
+          ("Content-Type: application/json")
+          #body #status #headers #resp>
+  <compare #status = 200>
+  ::sys <json #data #resp>
+  ::sys <jsonpath #echo #data ("json" "messages" 0 "content")>
+  ::sys <writenl "status: " #status>
+  ::sys <writenl "reply:  " #echo>;
