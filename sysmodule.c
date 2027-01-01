@@ -3448,6 +3448,61 @@ static bool HttpdParseHeaderLine(const std::string& line, std::string& lname,
     return true;
 }
 
+static bool HttpdHostValid(const std::string& host)
+{
+    if (host.empty() || host.size() > 1024) {
+        return false;
+    }
+    size_t pos = 0;
+    if (host[0] == '[') {
+        size_t close = host.find(']');
+        if (close == std::string::npos || close == 1) {
+            return false;
+        }
+        for (size_t i = 1; i < close; i++) {
+            char c = host[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+                  || (c >= 'A' && c <= 'F') || c == ':' || c == '.')) {
+                return false;
+            }
+        }
+        pos = close + 1;
+    } else {
+        size_t colon = host.find(':');
+        size_t end = (colon == std::string::npos) ? host.size() : colon;
+        if (end == 0) {
+            return false;
+        }
+        for (size_t i = 0; i < end; i++) {
+            char c = host[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z')
+                  || (c >= 'A' && c <= 'Z') || c == '-' || c == '.'
+                  || c == '_')) {
+                return false;
+            }
+        }
+        if (colon != std::string::npos
+            && host.find(':', colon + 1) != std::string::npos) {
+            return false;
+        }
+        pos = end;
+    }
+    if (pos < host.size()) {
+        if (host[pos] != ':') {
+            return false;
+        }
+        std::string ps = host.substr(pos + 1);
+        if (!HttpIsDigits(ps) || ps.size() > 5) {
+            return false;
+        }
+        long long pn = strtoll(ps.c_str(), NULL, 10);
+        if (pn < 1 || pn > 65535) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /* returns 0: request parsed, 1: empty connection, 4xx/5xx: reject status */
 static int HttpdReadRequest(int fd, const std::string& remote, HttpdRequest& req)
 {
@@ -3562,17 +3617,22 @@ static int HttpdReadRequest(int fd, const std::string& remote, HttpdRequest& req
         req.headers.push_back(std::make_pair(name, value));
     }
 
-    if (req.version == "HTTP/1.1") {
-        bool hasHost = false;
-        for (size_t i = 0; i < req.headers.size(); i++) {
-            if (req.headers[i].first == "host") {
-                hasHost = true;
-                break;
-            }
+    int hostCount = 0;
+    std::string hostValue;
+    for (size_t i = 0; i < req.headers.size(); i++) {
+        if (req.headers[i].first == "host") {
+            hostCount++;
+            hostValue = req.headers[i].second;
         }
-        if (!hasHost) {
-            return 400;
-        }
+    }
+    if (hostCount > 1) {
+        return 400;
+    }
+    if (hostCount == 1 && !HttpdHostValid(hostValue)) {
+        return 400;
+    }
+    if (req.version == "HTTP/1.1" && hostCount == 0) {
+        return 400;
     }
 
     bool hasCL = false;
@@ -3693,7 +3753,18 @@ static bool HttpdInvokeHandler(Context* cx, List* module, const std::string& han
     cxpush(cx2, reqVar);
     cxpush(cx2, resVar);
     cxpush(cx2, module);
+
+    jmp_buf savejb;
+    memcpy(&savejb, &program_jb, sizeof(jmp_buf));
+    if (setjmp(program_jb) != 0) {
+        /* syserr inside the handler longjmps here: close the handler
+           context and report a failure so the server keeps running. */
+        memcpy(&program_jb, &savejb, sizeof(jmp_buf));
+        delete cx2;
+        return false;
+    }
     int rn = Unify(cx2, call, module);
+    memcpy(&program_jb, &savejb, sizeof(jmp_buf));
     cxpop(cx2);
     cxpop(cx2);
     cxpop(cx2);

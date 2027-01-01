@@ -633,7 +633,7 @@ Limits and behaviour:
 - Header block including the request line up to 16KiB, 100 headers (431 if exceeded), target up to 8192 bytes, body up to 1MiB (413 if exceeded)
 - Only origin-form targets starting with "/" are accepted (except "*" in "OPTIONS *"); other forms or targets containing control characters or spaces return 400
 - Only Content-Length bodies are supported: any Transfer-Encoding returns 501 (also when Content-Length is present); conflicting Content-Length values return 400
-- HTTP/1.1 requires a Host header; only its presence is checked (the value is not validated and duplicate Host headers are not rejected). Control characters in header values and invalid header names/characters return 400; repeated header names are kept in order in headers (not merged)
+- HTTP/1.1 requires a Host header. Multiple Host headers or an invalid Host value (empty, containing spaces or disallowed characters, bad port, etc.) return 400. The value must be a hostname (letters, digits, - . _) or a [IPv6] literal, optionally followed by :port. Control characters in header values and invalid header names/characters also return 400; repeated header names are kept in order in headers (not merged; duplicate Host is 400 as noted)
 - If Content-Length is present, the body is read for methods other than POST/PUT too
 - Responses to HEAD requests carry no body (Content-Length is still sent)
 - The server does not add Date or Server headers automatically
@@ -642,8 +642,8 @@ Limits and behaviour:
 - When the handler returns 204 or 304, no body is sent and no Content-Length is added (a handler body is discarded)
 - The response status line is always HTTP/1.1, even for HTTP/1.0 requests
 - Reading a request and writing a response each time out after 10 seconds (read timeout returns 408). These are I/O limits only: handler execution time is not limited (since connections are handled sequentially, a long-blocking handler stalls the whole server)
-- Connections are handled one at a time (no parallelism)
-- If the handler fails or returns an invalid response, 500 Internal Server Error is sent and the reason is printed to standard error. A syserr error inside the handler (e.g. an argument usage error) is not turned into 500; it aborts the query as usual in descartes
+- Connections are handled one at a time (no parallelism); one slow client can delay all requests for up to 10 seconds. When exposing the server to the internet, put a reverse proxy such as nginx or Caddy in front to terminate TLS and provide connection buffering, concurrency limits and timeouts, and allow only loopback or internal networks to reach descartes (it always binds to 0.0.0.0)
+- If the handler fails, returns an invalid response, or raises syserr inside the handler (e.g. an argument usage error), 500 Internal Server Error is sent and the reason is printed to standard error; the server keeps running
 - HTTPS is not supported; terminate TLS with nginx/Caddy in front
 - Not supported on Windows
 

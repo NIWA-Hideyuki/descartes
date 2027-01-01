@@ -975,6 +975,7 @@ int HelpPrint(std::string s)
 		printf("\tpath, query, version, headers, body and remote.\n");
 		printf("\tLimits: header block 16KiB, 100 headers, target 8192 bytes,\n");
 		printf("\tbody 1MiB, 10s I/O timeout. HTTPS is not supported.\n");
+		printf("\tConnections are handled sequentially; use a reverse proxy for TLS and limits.\n");
 		printf("\t(It does not operate on Windows.)\n");
 		printf("\n");
 	} else if ((s == "urlencode") ) { 
@@ -4008,6 +4009,7 @@ int HelpSys(const char* name)
 	printf("\tpath, query, version, headers, body and remote.\n");
 	printf("\tLimits: header block 16KiB, 100 headers, target 8192 bytes,\n");
 	printf("\tbody 1MiB, 10s I/O timeout. HTTPS is not supported.\n");
+	printf("\tConnections are handled sequentially; use a reverse proxy for TLS and limits.\n");
 	printf("\t(It does not operate on Windows.)\n");
 	printf("\n");
 	printf("::sys <urlencode VAR STRING>\n");
