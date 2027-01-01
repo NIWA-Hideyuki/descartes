@@ -3714,7 +3714,7 @@ static int JsonIndexAtom(Node* step, long long& idx)
 	}
 	std::string s;
 	((Atom*)step)->toString(s);
-	if (s.empty() || s.size() > 18) {
+	if (s.empty()) {
 		return 0;
 	}
 	for (size_t i = 0; i < s.size(); i++) {
@@ -3722,7 +3722,14 @@ static int JsonIndexAtom(Node* step, long long& idx)
 			return 0;
 		}
 	}
-	idx = strtoll(s.c_str(), NULL, 10);
+	errno = 0;
+	char* ep = NULL;
+	long long v = strtoll(s.c_str(), &ep, 10);
+	if (errno == ERANGE || ep == NULL || *ep != 0 || v < 0) {
+		idx = 9223372036854775807LL;
+	} else {
+		idx = v;
+	}
 	return 1;
 }
 

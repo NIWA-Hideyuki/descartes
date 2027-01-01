@@ -298,6 +298,47 @@
 <test34 json>
 	::sys<writenl test34 json OK>;
 
+<test35 json>
+	::sys <strrepeat #op "[" 256> <!>
+	::sys <strrepeat #cl "]" 256> <!>
+	::sys <concat #deep (#op "1" #cl)> <!>
+	::sys <json #v #deep> <!>
+	::sys <json #s '"\uD83D\uDE00"'> <!>
+	::sys <eq #s "😀"> <!>
+	::sys <json #d '{"a":"first","a":"second"}'> <!>
+	::sys <findlist #p "a" #d> <!>
+	::sys <cadr #x #p> <!>
+	::sys <eq #x "first"> <!>
+	::sys <json #big '123456789012345678901234567890'> <!>
+	::sys <isFloat #big> <!>
+	::sys <json #huge '1e9999'> <!>
+	::sys <eq #huge "1e9999"> <!>
+	::sys<writenl test35 json OK>;
+<test35 json>
+	::sys<writenl test35 json "*NG*">;
+
+<test36 json>
+	::sys <json #v '"\u0000"'> <!>
+	::sys<writenl test36 json "*NG*">;
+<test36 json>
+	::sys<writenl test36 json OK>;
+
+<test37 json>
+	::sys <strrepeat #op "[" 257> <!>
+	::sys <strrepeat #cl "]" 257> <!>
+	::sys <concat #deep (#op "1" #cl)> <!>
+	::sys <json #v #deep> <!>
+	::sys<writenl test37 json "*NG*">;
+<test37 json>
+	::sys<writenl test37 json OK>;
+
+<test38 jsonpath>
+	::sys <json #v '{"1234567890123456789":"x"}'> <!>
+	::sys <jsonpath #r #v (1234567890123456789)> <!>
+	::sys<writenl test38 jsonpath "*NG*">;
+<test38 jsonpath>
+	::sys<writenl test38 jsonpath OK>;
+
 ?<test1 append>
  <test2 append>
  <test3 reverse>
@@ -331,6 +372,10 @@
  <test32 json>
  <test33 jsonpath>
  <test34 json>
+ <test35 json>
+ <test36 json>
+ <test37 json>
+ <test38 jsonpath>
 ;
 
 

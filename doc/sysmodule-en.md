@@ -595,26 +595,15 @@ METHOD is one of GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS. HEADERS is a list
 
 For security, the following restrictions apply.
 
-- Only https:// URLs are allowed. TLS certificates are always verified and cannot be disabled.
+- Only https:// URLs are allowed. TLS certificates are always verified and cannot be disabled. Userinfo (@) and IPv6 literals are not allowed in URLs, and the URL length is limited to 8192 bytes.
 - Redirects are not followed (a 3xx status and its headers are returned as-is).
-- Hosts that may be accessed must be listed with the --net-allow option (repeatable, comma separated): host, *.domain, host:port or *. The default port is 443 only when the port is omitted. If --net-allow is not given, or its list is empty, all network access is denied. The option is given on the descartes command line only and cannot be changed from a program.
-- Limits: request body 4MiB, response body 8MiB, response headers 256KiB, request headers 64 entries / 16KiB.
-- Control headers such as Host, Content-Length and Transfer-Encoding cannot be specified.
-- The transfer is performed by the system curl command (/usr/bin/curl etc.) without a shell and with an empty environment, so curl configuration and proxy/CA environment variables have no effect. --net-ca-cert FILE uses FILE as the trusted CA bundle (default: curl's built-in CA store). Authentication headers are never passed in process arguments or written to files.
-- Binary responses containing NUL bytes are not supported.
-
-On failure the predicate is false and the reason is printed to standard error. Not supported on Windows.
-
-Example:
-
-```
-$ descartes --net-allow api.github.com program.car
-```
-
-```
-? ::sys <http GET "https://api.github.com/zen" ("User-Agent: descartes") "" #status #hdrs #body>
- ::sys <print #status #body>;
-```
+- Hosts that may be accessed must be listed with the --net-allow option (repeatable, comma separated): host, *.domain, host:port or * (*.domain:port and *:port are also accepted). The default port is 443 only when the port is omitted. If --net-allow is not given, or its list is empty, all network access is denied. The option is given on the descartes command line only and cannot be changed from a program.
+- Limits: request body 4MiB, response body 8MiB, response headers 256KiB, request headers 64 entries / 16KiB (8192 bytes per header). At most 256 response headers are kept; extra ones are dropped. Timeouts: 10 s connect, 30 s transfer, 45 s overall.
+- Control headers such as Host, Content-Length, Transfer-Encoding, Connection, Expect and Proxy-* cannot be specified. Leading and trailing whitespace in header values is trimmed. A HEAD request must not have a body.
+- The transfer is performed by the system curl command (/usr/bin/curl etc.) without a shell and with an empty environment, so curl configuration and proxy/CA environment variables have no effect. --net-ca-cert FILE uses FILE as the trusted CA bundle (default: curl's built-in CA store). Authentication headers are never passed in process arguments or written to files. The default User-Agent is "descartes-http".
+- Request and response bodies must not contain NUL bytes (binary data is not supported).
+- Response headers are returned as a list of "Name: value" strings without the status line (folded lines are joined with a space).
+- On failure the predicate returns unknown and the reason is printed to standard error. Not supported on Windows.
 
 ### `::sys <urlencode VAR STRING>`
 
@@ -626,9 +615,9 @@ Parses a JSON string and sets VAR to the data.
 
 - An object becomes a list of (key value) pairs, e.g. `{"a":1,"b":2}` becomes `(("a" 1) ("b" 2))`. An empty object becomes `()`. If a key is repeated, all pairs are kept in input order (<findlist> returns the first one).
 - An array becomes a list of values, e.g. `[1,"x"]` becomes `(1 "x")`. An empty array becomes `()`.
-- A string becomes a string atom (the escapes `\"` `\\` `\/` `\b` `\f` `\n` `\r` `\t` and `\uXXXX` are decoded).
+- A string becomes a string atom (the escapes `\"` `\\` `\/` `\b` `\f` `\n` `\r` `\t` and `\uXXXX` are decoded; surrogate pairs are combined and a lone surrogate becomes U+FFFD). A `\u0000` escape is rejected as a parse error.
 - A number becomes a numeric atom (integers as integers, fractions and exponents as floating point).
-- A number that overflows is kept as a string atom holding its original text.
+- An integer that overflows the integer range becomes a floating-point atom; a number too large even for floating point is kept as a string atom holding its original text.
 - true, false and null become atoms named true, false and null.
 
 On malformed JSON it returns unknown and prints the reason to standard error. Nesting is limited to 256 levels.
@@ -646,7 +635,7 @@ Example:
 
 Looks up the value addressed by PATH in JSON data produced by `<json>` (or data of the same shape) and sets VAR to it. PATH is a list whose elements are object keys (strings) or array indices (0-based numbers).
 
-Digits-only path elements are treated as array indices. Use `<findlist>` to look up an object key that consists only of digits. When the path is not found the predicate returns unknown. The empty path `()` returns the whole data.
+Digits-only path elements are treated as array indices. Use `<findlist>` to look up an object key that consists only of digits. When the path is not found the predicate returns unknown. The empty path `()` returns the whole data. A PATH that is not a list, or that contains a non-atom element, causes a usage error.
 
 Example:
 

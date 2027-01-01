@@ -960,6 +960,7 @@ int HelpPrint(std::string s)
 		printf("	host:port, *). --net-ca-cert FILE sets a CA bundle.\n");
 		printf("	The request is sent by the system curl command with an\n");
 		printf("	empty environment. (It does not operate on Windows.)\n");
+		printf("\tOn failure it returns unknown and the reason is printed to stderr.\n");
 		printf("\n");
 	} else if ((s == "urlencode") ) { 
 		printf("::sys <urlencode VAR STRING>\n");
@@ -984,6 +985,8 @@ int HelpPrint(std::string s)
 		printf("\tlist of object keys (strings) and 0-based array indices\n");
 		printf("\t(numbers). Digits-only elements index arrays. Returns unknown\n");
 		printf("\twhen the path is not found.\n");
+		printf("\tThe empty path () returns the whole data. Use <findlist> for\n");
+		printf("\tobject keys that consist only of digits.\n");
 		printf("\n");
 	} else if ((s == "image") ) { 
 		printf("::sys <image VAR COMPLEX>\n");
@@ -3968,6 +3971,7 @@ int HelpSys(const char* name)
 	printf("	host:port, *). --net-ca-cert FILE sets a CA bundle.\n");
 	printf("	The request is sent by the system curl command with an\n");
 	printf("	empty environment. (It does not operate on Windows.)\n");
+	printf("\tOn failure it returns unknown and the reason is printed to stderr.\n");
 	printf("\n");
 	printf("::sys <urlencode VAR STRING>\n");
 	printf("\n");
@@ -3989,6 +3993,8 @@ int HelpSys(const char* name)
 	printf("\tlist of object keys (strings) and 0-based array indices\n");
 	printf("\t(numbers). Digits-only elements index arrays. Returns unknown\n");
 	printf("\twhen the path is not found.\n");
+	printf("\tThe empty path () returns the whole data. Use <findlist> for\n");
+	printf("\tobject keys that consist only of digits.\n");
 	printf("\n");
 	printf("::sys <gettime VAR>\n");
 	printf("\n");
