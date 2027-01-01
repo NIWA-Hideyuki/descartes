@@ -631,13 +631,15 @@ REQUEST is a list of (key value) pairs (the same shape as a `<json>` object, so 
 Limits and behaviour:
 
 - Header block up to 16KiB, 100 headers (431 if exceeded), target up to 8192 bytes, body up to 1MiB (413 if exceeded)
-- Only Content-Length bodies are supported (Transfer-Encoding returns 501); conflicting Content-Length values return 400
+- Only Content-Length bodies are supported: any Transfer-Encoding returns 501 (also when Content-Length is present); conflicting Content-Length values return 400
 - HTTP/1.1 requires a Host header
 - Methods: GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS only (others return 405 with an Allow header)
-- Expect: 100-continue is supported; folded header lines are rejected (400)
+- Expect: 100-continue is supported; any other Expect value returns 417; folded header lines are rejected (400)
+- When the handler returns 204 or 304, no body is sent and no Content-Length is added (a handler body is discarded)
+- The response status line is always HTTP/1.1, even for HTTP/1.0 requests
 - Reading a request and writing a response each time out after 10 seconds (read timeout returns 408)
 - Connections are handled one at a time (no parallelism)
-- If the handler fails or returns an invalid response, 500 Internal Server Error is sent and the reason is printed to standard error
+- If the handler fails or returns an invalid response, 500 Internal Server Error is sent and the reason is printed to standard error. A syserr error inside the handler (e.g. an argument usage error) is not turned into 500; it aborts the query as usual in descartes
 - HTTPS is not supported; terminate TLS with nginx/Caddy in front
 - Not supported on Windows
 
