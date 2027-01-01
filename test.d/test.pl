@@ -376,6 +376,20 @@
 <test42 jsonencode>
 	::sys<writenl test42 jsonencode "*NG*">;
 
+<test43 cookieparse>
+	::sys <cookieparse #c "a=1; b=hello world; q=2; bad; =empty"> <!>
+	::sys <eq #c (("a" "1") ("b" "hello world") ("q" "2"))> <!>
+	::sys <writenl test43 cookieparse OK>;
+<test43 cookieparse>
+	::sys<writenl test43 cookieparse "*NG*">;
+
+<test44 hmacsha256>
+	::sys <hmacsha256 #h "The quick brown fox jumps over the lazy dog" "key"> <!>
+	::sys <eq #h "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"> <!>
+	::sys <writenl test44 hmacsha256 OK>;
+<test44 hmacsha256>
+	::sys<writenl test44 hmacsha256 "*NG*">;
+
 ?<test1 append>
  <test2 append>
  <test3 reverse>
@@ -417,6 +431,8 @@
  <test40 urldecode>
  <test41 htmlescape>
  <test42 jsonencode>
+ <test43 cookieparse>
+ <test44 hmacsha256>
 ;
 
 

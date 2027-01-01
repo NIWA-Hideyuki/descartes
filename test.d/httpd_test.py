@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """Integration test for the <httpd> predicate (run from test.d)."""
+import base64
+import hashlib
 import os
+import shutil
 import signal
 import socket
+import ssl
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -123,6 +129,63 @@ def port_closed(port):
         return True
 
 
+def ws_connect(port, path="/ws"):
+    key = base64.b64encode(os.urandom(16)).decode()
+    s = socket.create_connection(("127.0.0.1", port), timeout=5)
+    s.sendall(("GET %s HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n"
+               "Connection: Upgrade\r\nSec-WebSocket-Key: %s\r\n"
+               "Sec-WebSocket-Version: 13\r\n\r\n" % (path, key)).encode())
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        b = s.recv(4096)
+        if not b:
+            break
+        buf += b
+    head, _, rest = buf.partition(b"\r\n\r\n")
+    exp = base64.b64encode(hashlib.sha1(
+        (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+    return s, head, rest, exp
+
+
+def ws_send_frame(s, opcode, payload):
+    mask = os.urandom(4)
+    hdr = bytes([0x80 | opcode])
+    n = len(payload)
+    if n < 126:
+        hdr += bytes([0x80 | n])
+    elif n <= 65535:
+        hdr += bytes([0x80 | 126]) + struct.pack(">H", n)
+    else:
+        hdr += bytes([0x80 | 127]) + struct.pack(">Q", n)
+    data = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+    s.sendall(hdr + mask + data)
+
+
+def ws_recv_exact(s, n, buf):
+    while len(buf) < n:
+        b = s.recv(4096)
+        if not b:
+            break
+        buf += b
+    return buf[:n], buf[n:]
+
+
+def ws_recv_frame(s, buf=b""):
+    h, buf = ws_recv_exact(s, 2, buf)
+    if len(h) < 2:
+        return None, b"", buf
+    b0, b1 = h[0], h[1]
+    n = b1 & 0x7f
+    if n == 126:
+        ex, buf = ws_recv_exact(s, 2, buf)
+        n = struct.unpack(">H", ex)[0]
+    elif n == 127:
+        ex, buf = ws_recv_exact(s, 8, buf)
+        n = struct.unpack(">Q", ex)[0]
+    data, buf = ws_recv_exact(s, n, buf)
+    return b0 & 0x0f, data, buf
+
+
 HANDLER = '''<handle #req #res>
     ::sys <jsonpath #method #req ("method")>
     ::sys <jsonpath #path #req ("path")>
@@ -135,6 +198,24 @@ HANDLER = '''<handle #req #res>
       <is #path "/echo">
       ::sys <concat #text (#method " " #path "?" #query " " #body)>
       <is #res (201 ("Content-Type: text/plain") #text)>
+    |
+      <is #path "/sse">
+      ::sys <httpstream 200 ("Content-Type: text/event-stream")>
+      ::sys <httpstreamsend "data: one
+
+">
+      ::sys <httpstreamsend "data: two
+
+">
+      ::sys <httpstreamend>
+      <is #res streamed>
+    |
+      <is #path "/ws">
+      ::sys <wsaccept>
+      ::sys <wsrecv #msg>
+      ::sys <concat #reply ("echo: " #msg)>
+      ::sys <wssend #reply>
+      <is #res streamed>
     |
       <is #path "/boom">
       ::sys <jsonpath #x #req foo>
@@ -259,6 +340,29 @@ def main():
                       and hd.get("connection") == "close", (st, hd))
             finally:
                 s.close()
+            # SSE streaming (chunked response with explicit end)
+            out = raw(port, b"GET /sse HTTP/1.1\r\nHost: x\r\n\r\n")
+            check("SSE status", out.startswith(b"HTTP/1.1 200 "), out[:100])
+            check("SSE chunked", b"Transfer-Encoding: chunked" in out
+                  and b"Content-Type: text/event-stream" in out, out[:200])
+            check("SSE events", b"data: one\n\n" in out and b"data: two\n\n" in out
+                  and out.endswith(b"0\r\n\r\n"), out[-120:])
+
+            # WebSocket handshake, ping/pong and echo
+            s, whead, wrest, wexp = ws_connect(port)
+            try:
+                check("ws 101", whead.startswith(b"HTTP/1.1 101 ") and wexp.encode() in whead,
+                      whead[:200])
+                ws_send_frame(s, 9, b"hi")
+                op, data, wrest = ws_recv_frame(s, wrest)
+                check("ws pong", op == 10 and data == b"hi", (op, data))
+                ws_send_frame(s, 1, b"hello")
+                op, data, wrest = ws_recv_frame(s, wrest)
+                check("ws echo", op == 1 and data == b"echo: hello", (op, data))
+                s.settimeout(3)
+                check("ws closes", s.recv(100) == b"")
+            finally:
+                s.close()
         finally:
             stop(srv)
         check("SIGINT exit 0", srv.returncode == 0, srv.returncode)
@@ -357,6 +461,138 @@ def main():
                 print("httpd_test: IPv6 ::1 unavailable, skipping (%s)" % e)
         finally:
             stop(srv4)
+
+        # workers + access-log + SIGTERM graceful shutdown
+        port6 = free_port()
+        logpath = os.path.join(tmp, "access.log")
+        prog6 = os.path.join(tmp, "workers.car")
+        with open(prog6, "w") as f:
+            f.write('<slow #req #res> ::sys <sleep 1> <is #res (200 () "done")>;\n'
+                    '? ::sys <httpd %d 0 slow (("bind" "127.0.0.1") ("workers" 2) '
+                    '("access-log" "%s"))>;\n' % (port6, logpath))
+        srv6 = start(prog6)
+        try:
+            check("workers server starts", wait_port(port6))
+            results = []
+
+            def do_slow():
+                t = time.time()
+                out = raw(port6, b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+                results.append((time.time() - t, out.startswith(b"HTTP/1.1 200 ")))
+
+            t0 = time.time()
+            ths = [threading.Thread(target=do_slow) for _ in range(2)]
+            for th in ths:
+                th.start()
+            for th in ths:
+                th.join()
+            elapsed = time.time() - t0
+            check("workers parallel", elapsed < 1.8 and len(results) == 2
+                  and all(ok for _, ok in results), (round(elapsed, 2), results))
+            srv6.send_signal(signal.SIGTERM)
+            srv6.wait(timeout=5)
+            check("SIGTERM graceful", srv6.returncode == 0 and port_closed(port6), srv6.returncode)
+            lines = open(logpath).read().splitlines() if os.path.exists(logpath) else []
+            check("access log lines", len(lines) == 2
+                  and all('"GET /slow HTTP/1.1" 200 4 ' in ln for ln in lines), lines)
+        finally:
+            stop(srv6)
+
+        # staticfile predicate
+        webroot = os.path.join(tmp, "webroot")
+        os.makedirs(os.path.join(webroot, "sub"))
+        with open(os.path.join(webroot, "index.html"), "w") as f:
+            f.write("<h1>hi</h1>")
+        with open(os.path.join(webroot, "sub", "style.css"), "w") as f:
+            f.write("body{}")
+        with open(os.path.join(webroot, "bin.dat"), "wb") as f:
+            f.write(b"ab\x00cd")
+        outside = os.path.join(tmp, "outside.txt")
+        with open(outside, "w") as f:
+            f.write("secret")
+        try:
+            os.symlink(outside, os.path.join(webroot, "link.txt"))
+        except OSError:
+            pass
+        port7 = free_port()
+        prog7 = os.path.join(tmp, "static.car")
+        with open(prog7, "w") as f:
+            f.write('<sf #req #res>\n'
+                    '    ::sys <jsonpath #path #req ("path")>\n'
+                    '    ::sys <staticfile #res "%s" #path>;\n'
+                    '? ::sys <httpd %d 0 sf (("bind" "127.0.0.1"))>;\n' % (webroot, port7))
+        srv7 = start(prog7)
+        try:
+            check("static server starts", wait_port(port7))
+            out = raw(port7, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            check("static index", out.startswith(b"HTTP/1.1 200 ") and out.endswith(b"<h1>hi</h1>")
+                  and b"Content-Type: text/html; charset=utf-8" in out
+                  and b"X-Content-Type-Options: nosniff" in out, out[:200])
+            out = raw(port7, b"GET /sub/style.css HTTP/1.1\r\nHost: x\r\n\r\n")
+            check("static css", out.startswith(b"HTTP/1.1 200 ") and b"text/css" in out
+                  and out.endswith(b"body{}"), out[:160])
+            out = raw(port7, b"GET /missing HTTP/1.1\r\nHost: x\r\n\r\n")
+            check("static missing", out.startswith(b"HTTP/1.1 404 "), out[:80])
+            out = raw(port7, b"GET /../outside.txt HTTP/1.1\r\nHost: x\r\n\r\n")
+            check("static traversal", out.startswith(b"HTTP/1.1 403 "), out[:80])
+            out = raw(port7, b"GET /%2e%2e/outside.txt HTTP/1.1\r\nHost: x\r\n\r\n")
+            check("static encoded traversal", out.startswith(b"HTTP/1.1 403 "), out[:80])
+            if os.path.islink(os.path.join(webroot, "link.txt")):
+                out = raw(port7, b"GET /link.txt HTTP/1.1\r\nHost: x\r\n\r\n")
+                check("static symlink escape", out.startswith(b"HTTP/1.1 403 "), out[:80])
+            out = raw(port7, b"GET /bin.dat HTTP/1.1\r\nHost: x\r\n\r\n")
+            check("static binary rejected", out.startswith(b"HTTP/1.1 415 "), out[:80])
+        finally:
+            stop(srv7)
+
+        # TLS server (skipped when openssl CLI is unavailable)
+        if shutil.which("openssl"):
+            cert = os.path.join(tmp, "cert.pem")
+            key = os.path.join(tmp, "key.pem")
+            r = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
+                                "-nodes", "-keyout", key, "-out", cert, "-days", "1",
+                                "-subj", "/CN=localhost", "-addext",
+                                "subjectAltName=DNS:localhost"],
+                               capture_output=True, timeout=60)
+            if r.returncode == 0:
+                port8 = free_port()
+                prog8 = os.path.join(tmp, "tls.car")
+                with open(prog8, "w") as f:
+                    f.write('<h #req #res>\n'
+                            '    ::sys <jsonpath #path #req ("path")>\n'
+                            '    <is #res (200 ("Content-Type: text/plain") "tls-hello")>;\n'
+                            '? ::sys <httpd %d 0 h (("bind" "127.0.0.1") ("tls-cert" "%s") '
+                            '("tls-key" "%s"))>;\n' % (port8, cert, key))
+                srv8 = start(prog8)
+                try:
+                    time.sleep(0.5)
+                    if srv8.poll() is not None:
+                        err = srv8.stderr.read().decode("latin1", "replace")
+                        print("httpd_test: TLS unavailable, skipping (%s)" % err.strip()[:80])
+                    else:
+                        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                        ctx.check_hostname = False
+                        ctx.verify_mode = ssl.CERT_NONE
+                        try:
+                            rs = socket.create_connection(("127.0.0.1", port8), timeout=5)
+                            ss = ctx.wrap_socket(rs, server_hostname="localhost")
+                            ss.sendall(b"GET /hello HTTP/1.1\r\nHost: localhost\r\n"
+                                       b"Connection: close\r\n\r\n")
+                            out = b""
+                            while True:
+                                b = ss.recv(4096)
+                                if not b:
+                                    break
+                                out += b
+                            ss.close()
+                            check("TLS request", out.startswith(b"HTTP/1.1 200 ")
+                                  and out.endswith(b"tls-hello"), out[:100])
+                        except OSError as e:
+                            print("httpd_test: TLS skipped (%s)" % e)
+                finally:
+                    stop(srv8)
+        else:
+            print("httpd_test: openssl not found, skipping TLS test")
 
         # invalid option is rejected
         prog5 = os.path.join(tmp, "badopt.car")

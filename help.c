@@ -966,15 +966,16 @@ int HelpPrint(std::string s)
 		printf("::sys <httpd PORT MAX-REQUESTS HANDLER [OPTIONS]>\n");
 		printf("\n");
 		printf("\tStarts an HTTP server on 0.0.0.0:PORT (or the OPTIONS bind address).\n");
-		printf("\tServes HTTP/1.0 and 1.1 with keep-alive and chunked request bodies.\n");
+		printf("\tServes HTTP/1.0/1.1 with keep-alive, chunked bodies, streaming and WebSocket.\n");
 		printf("\tFor each request\n");
 		printf("\t<HANDLER REQUEST RESPONSE> is called; RESPONSE must be unified\n");
 		printf("\twith (STATUS HEADERS BODY). STATUS is 200..599, HEADERS is a\n");
 		printf("\tlist of 'Name: value' strings, BODY is a string. MAX-REQUESTS 0\n");
-		printf("\tserves until SIGINT. OPTIONS is a list of (key value) pairs: bind,\n");
+		printf("\tserves until SIGINT/SIGTERM. OPTIONS is a list of (key value) pairs: bind,\n");
 		printf("\tbacklog, max-headers, max-header-bytes, max-body, timeout (seconds).\n");
-		printf("\tDefaults: 0.0.0.0, 64, 100, 16KiB, 1MiB, 10s. HTTPS is not supported.\n");
-		printf("\tConnections are handled sequentially; use a reverse proxy for TLS and limits.\n");
+		printf("\tDefaults: 0.0.0.0, 64, 100, 16KiB, 1MiB, 10s. Also: workers, access-log, tls-cert, tls-key.\n");
+		printf("\tSequential by default (workers N runs N processes); SIGINT/SIGTERM stop gracefully.\n");
+		printf("\tTLS uses libssl via dlopen; streaming/WebSocket: httpstream*, wsaccept/wssend/wsrecv.\n");
 		printf("\t(It does not operate on Windows.)\n");
 		printf("\n");
 	} else if ((s == "urlencode") ) { 
@@ -1004,6 +1005,53 @@ int HelpPrint(std::string s)
 		printf("\tare all 2-element lists starting with an atom becomes an object,\n");
 		printf("\totherwise an array; () becomes []. Nesting is limited to 256\n");
 		printf("\tlevels. Returns unknown on unencodable terms.\n");
+		printf("\n");
+	} else if ((s == "httpstream") ) {
+		printf("::sys <httpstream STATUS HEADERS>\n");
+		printf("\n");
+		printf("\tStarts a chunked streaming response inside a handler (STATUS 200..599).\n");
+		printf("\tThe handler must unify RESPONSE with the atom streamed.\n");
+		printf("\n");
+	} else if ((s == "httpstreamsend") ) {
+		printf("::sys <httpstreamsend STRING>\n");
+		printf("\n");
+		printf("\tSends one chunk to the active streaming response.\n");
+		printf("\n");
+	} else if ((s == "httpstreamend") ) {
+		printf("::sys <httpstreamend>\n");
+		printf("\n");
+		printf("\tSends the terminating zero chunk of the streaming response.\n");
+		printf("\n");
+	} else if ((s == "wsaccept") ) {
+		printf("::sys <wsaccept>\n");
+		printf("\n");
+		printf("\tPerforms a WebSocket handshake (GET HTTP/1.1 Upgrade) and sends 101.\n");
+		printf("\n");
+	} else if ((s == "wssend") ) {
+		printf("::sys <wssend STRING>\n");
+		printf("\n");
+		printf("\tSends a WebSocket text frame.\n");
+		printf("\n");
+	} else if ((s == "wsrecv") ) {
+		printf("::sys <wsrecv VAR>\n");
+		printf("\n");
+		printf("\tReceives a WebSocket text message into VAR (ping is answered with pong).\n");
+		printf("\n");
+	} else if ((s == "staticfile") ) {
+		printf("::sys <staticfile VAR ROOT PATH>\n");
+		printf("\n");
+		printf("\tReads ROOT/PATH safely (no .. or symlink escape) and unifies VAR with\n");
+		printf("\t(STATUS HEADERS BODY), with Content-Type from the extension.\n");
+		printf("\n");
+	} else if ((s == "cookieparse") ) {
+		printf("::sys <cookieparse VAR STRING>\n");
+		printf("\n");
+		printf("\tParses a Cookie header value (a=1; b=2) into a list of (name value) pairs.\n");
+		printf("\n");
+	} else if ((s == "hmacsha256") ) {
+		printf("::sys <hmacsha256 VAR STRING KEY>\n");
+		printf("\n");
+		printf("\tSets VAR to the lowercase hex HMAC-SHA256 of STRING with KEY.\n");
 		printf("\n");
 	} else if ((s == "json") ) { 
 		printf("::sys <json VAR STRING>\n");
@@ -2572,6 +2620,15 @@ int HelpSysCmd()
 	printf("urldecode, ");
 	printf("htmlescape, ");
 	printf("jsonencode, ");
+	printf("httpstream, ");
+	printf("httpstreamsend, ");
+	printf("httpstreamend, ");
+	printf("wsaccept, ");
+	printf("wssend, ");
+	printf("wsrecv, ");
+	printf("staticfile, ");
+	printf("cookieparse, ");
+	printf("hmacsha256, ");
 	printf("json, ");
 	printf("jsonpath, ");
 	printf("gettime, ");
@@ -4017,15 +4074,16 @@ int HelpSys(const char* name)
 	printf("::sys <httpd PORT MAX-REQUESTS HANDLER [OPTIONS]>\n");
 	printf("\n");
 	printf("\tStarts an HTTP server on 0.0.0.0:PORT (or the OPTIONS bind address).\n");
-	printf("\tServes HTTP/1.0 and 1.1 with keep-alive and chunked request bodies.\n");
+	printf("\tServes HTTP/1.0/1.1 with keep-alive, chunked bodies, streaming and WebSocket.\n");
 	printf("\tFor each request\n");
 	printf("\t<HANDLER REQUEST RESPONSE> is called; RESPONSE must be unified\n");
 	printf("\twith (STATUS HEADERS BODY). STATUS is 200..599, HEADERS is a\n");
 	printf("\tlist of 'Name: value' strings, BODY is a string. MAX-REQUESTS 0\n");
-	printf("\tserves until SIGINT. OPTIONS is a list of (key value) pairs: bind,\n");
+	printf("\tserves until SIGINT/SIGTERM. OPTIONS is a list of (key value) pairs: bind,\n");
 	printf("\tbacklog, max-headers, max-header-bytes, max-body, timeout (seconds).\n");
-	printf("\tDefaults: 0.0.0.0, 64, 100, 16KiB, 1MiB, 10s. HTTPS is not supported.\n");
-	printf("\tConnections are handled sequentially; use a reverse proxy for TLS and limits.\n");
+	printf("\tDefaults: 0.0.0.0, 64, 100, 16KiB, 1MiB, 10s. Also: workers, access-log, tls-cert, tls-key.\n");
+	printf("\tSequential by default (workers N runs N processes); SIGINT/SIGTERM stop gracefully.\n");
+	printf("\tTLS uses libssl via dlopen; streaming/WebSocket: httpstream*, wsaccept/wssend/wsrecv.\n");
 	printf("\t(It does not operate on Windows.)\n");
 	printf("\n");
 	printf("::sys <urlencode VAR STRING>\n");
@@ -4051,6 +4109,44 @@ int HelpSys(const char* name)
 	printf("\tare all 2-element lists starting with an atom becomes an object,\n");
 	printf("\totherwise an array; () becomes []. Nesting is limited to 256\n");
 	printf("\tlevels. Returns unknown on unencodable terms.\n");
+	printf("\n");
+	printf("::sys <httpstream STATUS HEADERS>\n");
+	printf("\n");
+	printf("\tStarts a chunked streaming response inside a handler (STATUS 200..599).\n");
+	printf("\tThe handler must unify RESPONSE with the atom streamed.\n");
+	printf("\n");
+	printf("::sys <httpstreamsend STRING>\n");
+	printf("\n");
+	printf("\tSends one chunk to the active streaming response.\n");
+	printf("\n");
+	printf("::sys <httpstreamend>\n");
+	printf("\n");
+	printf("\tSends the terminating zero chunk of the streaming response.\n");
+	printf("\n");
+	printf("::sys <wsaccept>\n");
+	printf("\n");
+	printf("\tPerforms a WebSocket handshake (GET HTTP/1.1 Upgrade) and sends 101.\n");
+	printf("\n");
+	printf("::sys <wssend STRING>\n");
+	printf("\n");
+	printf("\tSends a WebSocket text frame.\n");
+	printf("\n");
+	printf("::sys <wsrecv VAR>\n");
+	printf("\n");
+	printf("\tReceives a WebSocket text message into VAR (ping is answered with pong).\n");
+	printf("\n");
+	printf("::sys <staticfile VAR ROOT PATH>\n");
+	printf("\n");
+	printf("\tReads ROOT/PATH safely (no .. or symlink escape) and unifies VAR with\n");
+	printf("\t(STATUS HEADERS BODY), with Content-Type from the extension.\n");
+	printf("\n");
+	printf("::sys <cookieparse VAR STRING>\n");
+	printf("\n");
+	printf("\tParses a Cookie header value (a=1; b=2) into a list of (name value) pairs.\n");
+	printf("\n");
+	printf("::sys <hmacsha256 VAR STRING KEY>\n");
+	printf("\n");
+	printf("\tSets VAR to the lowercase hex HMAC-SHA256 of STRING with KEY.\n");
 	printf("\n");
 	printf("::sys <json VAR STRING>\n");
 	printf("\n");

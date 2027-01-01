@@ -48,6 +48,11 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <sys/stat.h>
+#include <sys/mman.h>
+#include <dlfcn.h>
+#include <time.h>
+#include <limits.h>
 #endif /* __MINGW32__ */
 
 #include <string>
@@ -159,6 +164,15 @@ int DoOpenWP(Context* cx, Node* goalscar, List* module);
 int DoHttp(Context* cx, Node* goalscar, List* module);
 int DoUrlEncode(Context* cx, Node* goalscar, List* module);
 int DoHttpd(Context* cx, Node* goalscar, List* module);
+int DoHttpStream(Context* cx, Node* goalscar, List* module);
+int DoHttpStreamSend(Context* cx, Node* goalscar, List* module);
+int DoHttpStreamEnd(Context* cx, Node* goalscar, List* module);
+int DoWsAccept(Context* cx, Node* goalscar, List* module);
+int DoWsSend(Context* cx, Node* goalscar, List* module);
+int DoWsRecv(Context* cx, Node* goalscar, List* module);
+int DoStaticFile(Context* cx, Node* goalscar, List* module);
+int DoCookieParse(Context* cx, Node* goalscar, List* module);
+int DoHmacSha256(Context* cx, Node* goalscar, List* module);
 int DoUrlDecode(Context* cx, Node* goalscar, List* module);
 int DoHtmlEscape(Context* cx, Node* goalscar, List* module);
 int DoJsonEncode(Context* cx, Node* goalscar, List* module);
@@ -861,6 +875,33 @@ int sysmodule(Context* cx, Node* goalscar, Node* goalscdr,
 			return 1;
 		} else if (s == "urldecode") {
 			r = DoUrlDecode(cx, goalscar, module);
+			return 1;
+		} else if (s == "staticfile") {
+			r = DoStaticFile(cx, goalscar, module);
+			return 1;
+		} else if (s == "cookieparse") {
+			r = DoCookieParse(cx, goalscar, module);
+			return 1;
+		} else if (s == "hmacsha256") {
+			r = DoHmacSha256(cx, goalscar, module);
+			return 1;
+		} else if (s == "httpstream") {
+			r = DoHttpStream(cx, goalscar, module);
+			return 1;
+		} else if (s == "httpstreamsend") {
+			r = DoHttpStreamSend(cx, goalscar, module);
+			return 1;
+		} else if (s == "httpstreamend") {
+			r = DoHttpStreamEnd(cx, goalscar, module);
+			return 1;
+		} else if (s == "wsaccept") {
+			r = DoWsAccept(cx, goalscar, module);
+			return 1;
+		} else if (s == "wssend") {
+			r = DoWsSend(cx, goalscar, module);
+			return 1;
+		} else if (s == "wsrecv") {
+			r = DoWsRecv(cx, goalscar, module);
 			return 1;
 		} else if (s == "htmlescape") {
 			r = DoHtmlEscape(cx, goalscar, module);
@@ -3264,17 +3305,37 @@ struct HttpdConfig {
     size_t max_headers;
     size_t max_body;
     long long io_timeout_ms;
+    int workers;
+    std::string access_log;
+    std::string tls_cert;
+    std::string tls_key;
+    void* tls_ctx;
     HttpdConfig() : bind_addr("0.0.0.0"), backlog(64),
                     max_header_bytes(16 * 1024), max_headers(100),
-                    max_body(1024 * 1024), io_timeout_ms(10000) {}
+                    max_body(1024 * 1024), io_timeout_ms(10000),
+                    workers(1), tls_ctx(NULL) {}
 };
+
+struct HttpdShared {
+    volatile sig_atomic_t stop;
+    volatile long long served;
+};
+static HttpdShared* GShared = NULL;
 
 static volatile sig_atomic_t HttpdStopFlag = 0;
 
-static void HttpdHandleSigint(int signum)
+static bool HttpdStopping()
+{
+    return HttpdStopFlag != 0 || (GShared != NULL && GShared->stop != 0);
+}
+
+static void HttpdHandleSignal(int signum)
 {
     (void)signum;
     HttpdStopFlag = 1;
+    if (GShared != NULL) {
+        GShared->stop = 1;
+    }
 }
 
 struct HttpdRequest {
@@ -3292,9 +3353,49 @@ struct HttpdRequest {
 
 struct HttpdConn {
     int fd;
+    void* ssl;
     std::string buf;
-    HttpdConn(int f) : fd(f) {}
+    HttpdConn(int f, void* s = NULL) : fd(f), ssl(s) {}
 };
+
+struct HttpdActiveConn {
+    HttpdConn* conn;
+    const HttpdConfig* cfg;
+    const HttpdRequest* req;
+    bool keep;
+    bool streaming;
+    bool ended;
+    bool ws;
+    bool failed;
+    int stream_status;
+    size_t stream_bytes;
+    HttpdActiveConn() : conn(NULL), cfg(NULL), req(NULL), keep(false),
+        streaming(false), ended(false), ws(false), failed(false),
+        stream_status(0), stream_bytes(0) {}
+};
+static HttpdActiveConn* GActive = NULL;
+
+struct HttpdTlsApi {
+    void* lib;
+    void* (*TLS_server_method)(void);
+    void* (*SSL_CTX_new)(void*);
+    void (*SSL_CTX_free)(void*);
+    int (*SSL_CTX_use_certificate_file)(void*, const char*, int);
+    int (*SSL_CTX_use_PrivateKey_file)(void*, const char*, int);
+    int (*SSL_CTX_check_private_key)(void*);
+    void* (*SSL_new)(void*);
+    void (*SSL_free)(void*);
+    int (*SSL_set_fd)(void*, int);
+    int (*SSL_accept)(void*);
+    int (*SSL_read)(void*, void*, int);
+    int (*SSL_write)(void*, const void*, int);
+    int (*SSL_get_error)(void*, int);
+    int (*SSL_shutdown)(void*);
+    unsigned long (*ERR_get_error)(void);
+    void (*ERR_error_string_n)(unsigned long, char*, size_t);
+    HttpdTlsApi() : lib(NULL) {}
+};
+static HttpdTlsApi GTls;
 
 static bool HttpdWouldBlock()
 {
@@ -3313,7 +3414,7 @@ static void HttpdSetNonblock(int fd)
 static int HttpdWaitFd(int fd, short events, long long deadline)
 {
     for (;;) {
-        if (HttpdStopFlag) {
+        if (HttpdStopping()) {
             return 0;
         }
         long long rem = deadline - HttpNowMs();
@@ -3334,11 +3435,104 @@ static int HttpdWaitFd(int fd, short events, long long deadline)
     }
 }
 
-static bool HttpdSendAll(int fd, const std::string& data, long long timeout_ms)
+static bool HttpdTlsLoad()
+{
+    if (GTls.lib != NULL) {
+        return true;
+    }
+    void* h = dlopen("libssl.so.3", RTLD_NOW | RTLD_LOCAL);
+    if (h == NULL) {
+        h = dlopen("libssl.so", RTLD_NOW | RTLD_LOCAL);
+    }
+    if (h == NULL) {
+        return false;
+    }
+#define HTTPD_TLS_SYM(field, name) do { \
+        *(void**)(&GTls.field) = dlsym(h, name); \
+        if (GTls.field == NULL) { dlclose(h); return false; } \
+    } while (0)
+    HTTPD_TLS_SYM(TLS_server_method, "TLS_server_method");
+    HTTPD_TLS_SYM(SSL_CTX_new, "SSL_CTX_new");
+    HTTPD_TLS_SYM(SSL_CTX_free, "SSL_CTX_free");
+    HTTPD_TLS_SYM(SSL_CTX_use_certificate_file, "SSL_CTX_use_certificate_file");
+    HTTPD_TLS_SYM(SSL_CTX_use_PrivateKey_file, "SSL_CTX_use_PrivateKey_file");
+    HTTPD_TLS_SYM(SSL_CTX_check_private_key, "SSL_CTX_check_private_key");
+    HTTPD_TLS_SYM(SSL_new, "SSL_new");
+    HTTPD_TLS_SYM(SSL_free, "SSL_free");
+    HTTPD_TLS_SYM(SSL_set_fd, "SSL_set_fd");
+    HTTPD_TLS_SYM(SSL_accept, "SSL_accept");
+    HTTPD_TLS_SYM(SSL_read, "SSL_read");
+    HTTPD_TLS_SYM(SSL_write, "SSL_write");
+    HTTPD_TLS_SYM(SSL_get_error, "SSL_get_error");
+    HTTPD_TLS_SYM(SSL_shutdown, "SSL_shutdown");
+    HTTPD_TLS_SYM(ERR_get_error, "ERR_get_error");
+    HTTPD_TLS_SYM(ERR_error_string_n, "ERR_error_string_n");
+#undef HTTPD_TLS_SYM
+    GTls.lib = h;
+    return true;
+}
+
+static std::string HttpdTlsError()
+{
+    std::string msg = "unknown TLS error";
+    unsigned long e = (GTls.ERR_get_error != NULL) ? GTls.ERR_get_error() : 0;
+    if (e != 0 && GTls.ERR_error_string_n != NULL) {
+        char buf[256];
+        GTls.ERR_error_string_n(e, buf, sizeof(buf));
+        msg = buf;
+    }
+    return msg;
+}
+
+static bool HttpdTlsAccept(void* ssl, int fd, long long timeout_ms, std::string& err)
+{
+    long long deadline = HttpNowMs() + timeout_ms;
+    GTls.SSL_set_fd(ssl, fd);
+    for (;;) {
+        int r = GTls.SSL_accept(ssl);
+        if (r == 1) {
+            return true;
+        }
+        int e = GTls.SSL_get_error(ssl, r);
+        if (e == 2 || e == 3) {
+            int w = HttpdWaitFd(fd, (e == 2) ? POLLIN : POLLOUT, deadline);
+            if (w == 1) {
+                continue;
+            }
+            err = (w == 0) ? "handshake timeout" : "wait failed";
+            return false;
+        }
+        err = HttpdTlsError();
+        return false;
+    }
+}
+
+static bool HttpdSendAll(int fd, void* ssl, const std::string& data, long long timeout_ms)
 {
     size_t off = 0;
     long long deadline = HttpNowMs() + timeout_ms;
     while (off < data.size()) {
+        if (ssl != NULL) {
+            size_t chunk = data.size() - off;
+            if (chunk > 65536) {
+                chunk = 65536;
+            }
+            int n = GTls.SSL_write(ssl, data.data() + off, (int)chunk);
+            if (n > 0) {
+                off += (size_t)n;
+                continue;
+            }
+            int e = GTls.SSL_get_error(ssl, n);
+            if (e == 2) {
+                if (HttpdWaitFd(fd, POLLIN, deadline) != 1) return false;
+                continue;
+            }
+            if (e == 3) {
+                if (HttpdWaitFd(fd, POLLOUT, deadline) != 1) return false;
+                continue;
+            }
+            return false;
+        }
         ssize_t n = send(fd, data.data() + off, data.size() - off, MSG_NOSIGNAL);
         if (n > 0) {
             off += (size_t)n;
@@ -3360,6 +3554,31 @@ static bool HttpdSendAll(int fd, const std::string& data, long long timeout_ms)
 static int HttpdConnFill(HttpdConn& c, long long deadline)
 {
     char tmp[8192];
+    if (c.ssl != NULL) {
+        for (;;) {
+            int n = GTls.SSL_read(c.ssl, tmp, (int)sizeof(tmp));
+            if (n > 0) {
+                c.buf.append(tmp, (size_t)n);
+                return 1;
+            }
+            int e = GTls.SSL_get_error(c.ssl, n);
+            if (e == 2) {
+                int w = HttpdWaitFd(c.fd, POLLIN, deadline);
+                if (w == 0) return 0;
+                if (w < 0) return -1;
+                continue;
+            }
+            if (e == 3) {
+                int w = HttpdWaitFd(c.fd, POLLOUT, deadline);
+                if (w == 0) return 0;
+                if (w < 0) return -1;
+                continue;
+            }
+            if (e == 6) return -2;
+            if (e == 5 && n == 0) return -2;
+            return -1;
+        }
+    }
     for (;;) {
         ssize_t n = recv(c.fd, tmp, sizeof(tmp), 0);
         if (n > 0) {
@@ -3431,6 +3650,7 @@ static const char* HttpdReason(int status)
     case 408: return "Request Timeout";
     case 411: return "Length Required";
     case 413: return "Payload Too Large";
+    case 415: return "Unsupported Media Type";
     case 417: return "Expectation Failed";
     case 431: return "Request Header Fields Too Large";
     case 500: return "Internal Server Error";
@@ -3449,7 +3669,7 @@ static std::string HttpdSizeStr(size_t n)
     return std::string(buf);
 }
 
-static bool HttpdSendResponse(int fd, bool head, int status,
+static bool HttpdSendResponse(int fd, void* ssl, bool head, int status,
                               const std::vector<std::string>& headers,
                               const std::string& body, bool keepalive,
                               long long timeout_ms)
@@ -3469,10 +3689,10 @@ static bool HttpdSendResponse(int fd, bool head, int status,
     if (!head && !nobody) {
         out += body;
     }
-    return HttpdSendAll(fd, out, timeout_ms);
+    return HttpdSendAll(fd, ssl, out, timeout_ms);
 }
 
-static void HttpdSendError(int fd, bool head, int status, const std::string& msg,
+static void HttpdSendError(int fd, void* ssl, bool head, int status, const std::string& msg,
                            long long timeout_ms,
                            const std::string& extra = std::string())
 {
@@ -3481,7 +3701,41 @@ static void HttpdSendError(int fd, bool head, int status, const std::string& msg
     if (!extra.empty()) {
         hs.push_back(extra);
     }
-    HttpdSendResponse(fd, head, status, hs, msg + "\n", false, timeout_ms);
+    HttpdSendResponse(fd, ssl, head, status, hs, msg + "\n", false, timeout_ms);
+}
+
+static void HttpdLogAccess(const HttpdConfig& cfg, const std::string& remote,
+                           const std::string& method, const std::string& target,
+                           const std::string& version, int status, size_t bytes,
+                           long long ms)
+{
+    if (cfg.access_log.empty()) {
+        return;
+    }
+    time_t now = time(NULL);
+    struct tm tmv;
+    localtime_r(&now, &tmv);
+    char ts[64];
+    strftime(ts, sizeof(ts), "%d/%b/%Y:%H:%M:%S %z", &tmv);
+    char line[2048];
+    const char* m = method.empty() ? "-" : method.c_str();
+    const char* t = target.empty() ? "-" : target.c_str();
+    const char* v = version.empty() ? "-" : version.c_str();
+    int n = snprintf(line, sizeof(line), "%s - - [%s] \"%s %s %s\" %d %lu %lldms\n",
+                     remote.c_str(), ts, m, t, v, status, (unsigned long)bytes, ms);
+    if (n <= 0) {
+        return;
+    }
+    if ((size_t)n >= sizeof(line)) {
+        n = (int)sizeof(line) - 1;
+    }
+    int fd = open(cfg.access_log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) {
+        return;
+    }
+    ssize_t wr = write(fd, line, (size_t)n);
+    (void)wr;
+    close(fd);
 }
 
 /* parses one "Name: value" header line; name is lowercased */
@@ -3841,7 +4095,7 @@ static int HttpdReadRequest(HttpdConn& c, HttpdRequest& req, const HttpdConfig& 
         return 413;
     }
     if (expectContinue && req.version == "HTTP/1.1" && (cl > 0 || chunked)) {
-        if (!HttpdSendAll(c.fd, "HTTP/1.1 100 Continue\r\n\r\n", cfg.io_timeout_ms)) {
+        if (!HttpdSendAll(c.fd, c.ssl, "HTTP/1.1 100 Continue\r\n\r\n", cfg.io_timeout_ms)) {
             return 400;
         }
     }
@@ -4066,14 +4320,432 @@ static bool HttpdParseResponse(Node* term, int& status,
     return true;
 }
 
+static void HttpdSha1(const std::string& data, unsigned char out[20])
+{
+    unsigned int h[5] = {0x67452301u, 0xEFCDAB89u, 0x98BADCFEu,
+                         0x10325476u, 0xC3D2E1F0u};
+    std::vector<unsigned char> msg(data.begin(), data.end());
+    unsigned long long bitlen = (unsigned long long)data.size() * 8;
+    msg.push_back(0x80);
+    while ((msg.size() % 64) != 56) {
+        msg.push_back(0);
+    }
+    for (int i = 7; i >= 0; i--) {
+        msg.push_back((unsigned char)(bitlen >> (i * 8)));
+    }
+    for (size_t off = 0; off < msg.size(); off += 64) {
+        unsigned int w[80];
+        for (int i = 0; i < 16; i++) {
+            w[i] = ((unsigned int)msg[off + i * 4] << 24)
+                 | ((unsigned int)msg[off + i * 4 + 1] << 16)
+                 | ((unsigned int)msg[off + i * 4 + 2] << 8)
+                 | (unsigned int)msg[off + i * 4 + 3];
+        }
+        for (int i = 16; i < 80; i++) {
+            unsigned int x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];
+            w[i] = (x << 1) | (x >> 31);
+        }
+        unsigned int a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+        for (int i = 0; i < 80; i++) {
+            unsigned int f, k;
+            if (i < 20) {
+                f = (b & c) | ((~b) & d);
+                k = 0x5A827999u;
+            } else if (i < 40) {
+                f = b ^ c ^ d;
+                k = 0x6ED9EBA1u;
+            } else if (i < 60) {
+                f = (b & c) | (b & d) | (c & d);
+                k = 0x8F1BBCDCu;
+            } else {
+                f = b ^ c ^ d;
+                k = 0xCA62C1D6u;
+            }
+            unsigned int temp = ((a << 5) | (a >> 27)) + f + e + k + w[i];
+            e = d;
+            d = c;
+            c = (b << 30) | (b >> 2);
+            b = a;
+            a = temp;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+    }
+    for (int i = 0; i < 5; i++) {
+        out[i * 4] = (unsigned char)(h[i] >> 24);
+        out[i * 4 + 1] = (unsigned char)(h[i] >> 16);
+        out[i * 4 + 2] = (unsigned char)(h[i] >> 8);
+        out[i * 4 + 3] = (unsigned char)h[i];
+    }
+}
+
+static std::string HttpdBase64(const unsigned char* p, size_t n)
+{
+    static const char tb[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    for (size_t i = 0; i < n; i += 3) {
+        unsigned int v = (unsigned int)p[i] << 16;
+        if (i + 1 < n) v |= (unsigned int)p[i + 1] << 8;
+        if (i + 2 < n) v |= (unsigned int)p[i + 2];
+        out += tb[(v >> 18) & 63];
+        out += tb[(v >> 12) & 63];
+        out += (i + 1 < n) ? tb[(v >> 6) & 63] : '=';
+        out += (i + 2 < n) ? tb[v & 63] : '=';
+    }
+    return out;
+}
+
+static bool HttpdHeaderFind(const HttpdRequest& req, const std::string& name,
+                            std::string& value)
+{
+    for (size_t i = 0; i < req.headers.size(); i++) {
+        if (req.headers[i].first == name) {
+            value = req.headers[i].second;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool HttpdStreamStart(int status, const std::vector<std::string>& headers,
+                             std::string& err)
+{
+    if (GActive == NULL || GActive->conn == NULL) {
+        err = "not inside an httpd handler";
+        return false;
+    }
+    if (GActive->streaming) {
+        err = "response was already started";
+        return false;
+    }
+    if (status == 204 || status == 304 || (status >= 100 && status < 200)) {
+        err = "cannot stream this status";
+        return false;
+    }
+    if (GActive->req != NULL && GActive->req->method == "HEAD") {
+        err = "cannot stream a HEAD response";
+        return false;
+    }
+    std::string out = "HTTP/1.1 " + HttpDec(status) + " " + HttpdReason(status) + "\r\n";
+    for (size_t i = 0; i < headers.size(); i++) {
+        out += headers[i];
+        out += "\r\n";
+    }
+    out += "Transfer-Encoding: chunked\r\n";
+    out += GActive->keep ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
+    out += "\r\n";
+    if (!HttpdSendAll(GActive->conn->fd, GActive->conn->ssl, out,
+                      GActive->cfg->io_timeout_ms)) {
+        GActive->failed = true;
+        err = "write failed";
+        return false;
+    }
+    GActive->streaming = true;
+    GActive->stream_status = status;
+    return true;
+}
+
+static bool HttpdStreamSend(const std::string& data, std::string& err)
+{
+    if (GActive == NULL || !GActive->streaming || GActive->ws
+        || GActive->conn == NULL) {
+        err = "streaming is not active";
+        return false;
+    }
+    if (GActive->ended) {
+        err = "stream was already ended";
+        return false;
+    }
+    if (GActive->failed) {
+        err = "connection is closed";
+        return false;
+    }
+    if (data.empty()) {
+        return true;
+    }
+    char szbuf[32];
+    snprintf(szbuf, sizeof(szbuf), "%zx", data.size());
+    std::string chunk = std::string(szbuf) + "\r\n" + data + "\r\n";
+    if (!HttpdSendAll(GActive->conn->fd, GActive->conn->ssl, chunk,
+                      GActive->cfg->io_timeout_ms)) {
+        GActive->failed = true;
+        err = "write failed";
+        return false;
+    }
+    GActive->stream_bytes += data.size();
+    return true;
+}
+
+static bool HttpdStreamEnd(std::string& err)
+{
+    if (GActive == NULL || !GActive->streaming || GActive->ws
+        || GActive->conn == NULL) {
+        err = "streaming is not active";
+        return false;
+    }
+    if (GActive->ended) {
+        return true;
+    }
+    if (GActive->failed) {
+        err = "connection is closed";
+        return false;
+    }
+    if (!HttpdSendAll(GActive->conn->fd, GActive->conn->ssl, "0\r\n\r\n",
+                      GActive->cfg->io_timeout_ms)) {
+        GActive->failed = true;
+        err = "write failed";
+        return false;
+    }
+    GActive->ended = true;
+    return true;
+}
+
+static bool HttpdWsSendFrame(int opcode, const std::string& payload, std::string& err)
+{
+    if (GActive == NULL || !GActive->ws || GActive->conn == NULL) {
+        err = "not in a WebSocket session";
+        return false;
+    }
+    std::string out;
+    out += (char)(0x80 | (opcode & 0x0f));
+    size_t n = payload.size();
+    if (n < 126) {
+        out += (char)n;
+    } else if (n <= 65535) {
+        out += (char)126;
+        out += (char)((n >> 8) & 0xff);
+        out += (char)(n & 0xff);
+    } else {
+        out += (char)127;
+        for (int i = 7; i >= 0; i--) {
+            out += (char)((n >> (i * 8)) & 0xff);
+        }
+    }
+    out += payload;
+    if (!HttpdSendAll(GActive->conn->fd, GActive->conn->ssl, out,
+                      GActive->cfg->io_timeout_ms)) {
+        GActive->failed = true;
+        err = "write failed";
+        return false;
+    }
+    GActive->stream_bytes += payload.size();
+    return true;
+}
+
+static bool HttpdWsAccept(std::string& err)
+{
+    if (GActive == NULL || GActive->conn == NULL || GActive->req == NULL) {
+        err = "not inside an httpd handler";
+        return false;
+    }
+    if (GActive->streaming) {
+        err = "response was already started";
+        return false;
+    }
+    const HttpdRequest& req = *GActive->req;
+    std::string key, upg, ver;
+    if (req.method != "GET" || req.version != "HTTP/1.1") {
+        err = "WebSocket requires GET and HTTP/1.1";
+        return false;
+    }
+    if (!HttpdHeaderFind(req, "upgrade", upg)
+        || HttpLower(HttpTrim(upg)) != "websocket") {
+        err = "missing Upgrade: websocket";
+        return false;
+    }
+    if (!HttpdHeaderFind(req, "sec-websocket-key", key)
+        || key.empty() || key.size() > 128) {
+        err = "missing or invalid Sec-WebSocket-Key";
+        return false;
+    }
+    if (!HttpdHeaderFind(req, "sec-websocket-version", ver)
+        || HttpTrim(ver) != "13") {
+        err = "Sec-WebSocket-Version 13 is required";
+        return false;
+    }
+    std::string src = key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    unsigned char digest[20];
+    HttpdSha1(src, digest);
+    std::string accept = HttpdBase64(digest, 20);
+    std::string out = "HTTP/1.1 101 Switching Protocols\r\n"
+                      "Upgrade: websocket\r\n"
+                      "Connection: Upgrade\r\n"
+                      "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
+    if (!HttpdSendAll(GActive->conn->fd, GActive->conn->ssl, out,
+                      GActive->cfg->io_timeout_ms)) {
+        GActive->failed = true;
+        err = "write failed";
+        return false;
+    }
+    GActive->streaming = true;
+    GActive->ws = true;
+    GActive->stream_status = 101;
+    GActive->keep = false;
+    return true;
+}
+
+static bool HttpdWsReadExact(HttpdConn& c, long long deadline, size_t n,
+                             std::string& out)
+{
+    while (c.buf.size() < n) {
+        int f = HttpdConnFill(c, deadline);
+        if (f != 1) {
+            return false;
+        }
+    }
+    out.assign(c.buf, 0, n);
+    c.buf.erase(0, n);
+    return true;
+}
+
+static bool HttpdWsRecv(std::string& out, std::string& err)
+{
+    if (GActive == NULL || !GActive->ws || GActive->conn == NULL) {
+        err = "not in a WebSocket session";
+        return false;
+    }
+    HttpdConn& c = *GActive->conn;
+    std::string assembled;
+    bool fragmented = false;
+    for (;;) {
+        long long deadline = HttpNowMs() + GActive->cfg->io_timeout_ms;
+        std::string h2;
+        if (!HttpdWsReadExact(c, deadline, 2, h2)) {
+            err = "connection closed or timeout";
+            return false;
+        }
+        unsigned char b0 = (unsigned char)h2[0];
+        unsigned char b1 = (unsigned char)h2[1];
+        if (b0 & 0x70) {
+            err = "reserved bits set";
+            return false;
+        }
+        int fin = (b0 & 0x80) != 0;
+        int opcode = b0 & 0x0f;
+        if (!(b1 & 0x80)) {
+            err = "unmasked client frame";
+            return false;
+        }
+        unsigned long long len = b1 & 0x7f;
+        if (len == 126) {
+            std::string ex;
+            if (!HttpdWsReadExact(c, deadline, 2, ex)) {
+                err = "connection closed";
+                return false;
+            }
+            len = ((unsigned long long)(unsigned char)ex[0] << 8)
+                | (unsigned long long)(unsigned char)ex[1];
+        } else if (len == 127) {
+            std::string ex;
+            if (!HttpdWsReadExact(c, deadline, 8, ex)) {
+                err = "connection closed";
+                return false;
+            }
+            len = 0;
+            for (int i = 0; i < 8; i++) {
+                len = (len << 8) | (unsigned char)ex[i];
+            }
+        }
+        if (len > 16ULL * 1024ULL * 1024ULL) {
+            err = "frame too large";
+            return false;
+        }
+        std::string mask, payload;
+        if (!HttpdWsReadExact(c, deadline, 4, mask)
+            || !HttpdWsReadExact(c, deadline, (size_t)len, payload)) {
+            err = "connection closed";
+            return false;
+        }
+        for (size_t i = 0; i < payload.size(); i++) {
+            payload[i] = (char)((unsigned char)payload[i]
+                                ^ (unsigned char)mask[i % 4]);
+        }
+        if (opcode == 8) {
+            std::string e2;
+            HttpdWsSendFrame(8, payload.substr(0, 2), e2);
+            err = "connection closed by client";
+            return false;
+        }
+        if (opcode == 9) {
+            std::string e2;
+            if (!HttpdWsSendFrame(10, payload, e2)) {
+                err = e2;
+                return false;
+            }
+            continue;
+        }
+        if (opcode == 10) {
+            continue;
+        }
+        if (opcode == 2) {
+            err = "binary frames are not supported";
+            return false;
+        }
+        if (opcode == 1) {
+            if (fragmented) {
+                err = "protocol error";
+                return false;
+            }
+            if (fin) {
+                if (payload.find('\0') != std::string::npos) {
+                    err = "text contains a NUL byte";
+                    return false;
+                }
+                out = payload;
+                return true;
+            }
+            fragmented = true;
+            assembled = payload;
+            continue;
+        }
+        if (opcode == 0) {
+            if (!fragmented) {
+                err = "unexpected continuation frame";
+                return false;
+            }
+            assembled += payload;
+            if (assembled.size() > 16ULL * 1024ULL * 1024ULL) {
+                err = "message too large";
+                return false;
+            }
+            if (fin) {
+                if (assembled.find('\0') != std::string::npos) {
+                    err = "text contains a NUL byte";
+                    return false;
+                }
+                out = assembled;
+                return true;
+            }
+            continue;
+        }
+        err = "unsupported opcode";
+        return false;
+    }
+}
+
+static bool HttpdRespIsAtom(Node* respTerm, const char* name)
+{
+    if (respTerm == NULL) {
+        return false;
+    }
+    Node* v = respTerm->Val();
+    if (v == NULL || v->kind() != ATOM) {
+        return false;
+    }
+    std::string s;
+    ((Atom*)v)->toString(s);
+    return s == name;
+}
+
 /* returns the number of requests served (0 for an empty connection) */
-static long long HttpdServeConnection(Context* cx, List* module, int fd,
+static long long HttpdServeConnection(Context* cx, List* module, int fd, void* ssl,
                                       const std::string& handler, const std::string& remote,
                                       const HttpdConfig& cfg, long long remaining)
 {
-    HttpdConn conn(fd);
+    HttpdConn conn(fd, ssl);
     long long count = 0;
     for (;;) {
+        long long t0 = HttpNowMs();
         HttpdRequest req;
         int rr = HttpdReadRequest(conn, req, cfg);
         if (rr == 1) {
@@ -4084,18 +4756,68 @@ static long long HttpdServeConnection(Context* cx, List* module, int fd,
             if (rr == 405) {
                 extra = "Allow: GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS";
             }
-            HttpdSendError(fd, false, rr, HttpdReason(rr), cfg.io_timeout_ms, extra);
+            std::string reason = HttpdReason(rr);
+            HttpdSendError(fd, ssl, false, rr, reason, cfg.io_timeout_ms, extra);
+            HttpdLogAccess(cfg, remote, "", "", "", rr, reason.size() + 1,
+                           HttpNowMs() - t0);
             return count + 1;
         }
         req.remote = remote;
 
         bool head = (req.method == "HEAD");
+        bool keep = req.keepalive;
+        if (remaining >= 0 && count + 1 >= remaining) {
+            keep = false;
+        }
+        if (HttpdStopping()) {
+            keep = false;
+        }
+
+        HttpdActiveConn active;
+        active.conn = &conn;
+        active.cfg = &cfg;
+        active.req = &req;
+        active.keep = keep;
+        HttpdActiveConn* prevActive = GActive;
+        GActive = &active;
+
         Node* reqTerm = HttpdMakeRequestNode(req);
         Node* respTerm = NULL;
-        if (!HttpdInvokeHandler(cx, module, handler, reqTerm, respTerm)) {
+        bool hok = HttpdInvokeHandler(cx, module, handler, reqTerm, respTerm);
+        GActive = prevActive;
+
+        if (active.streaming) {
+            if (active.ws) {
+                HttpdLogAccess(cfg, remote, req.method, req.target, req.version,
+                               101, 0, HttpNowMs() - t0);
+                return count + 1;
+            }
+            if (!hok || !HttpdRespIsAtom(respTerm, "streamed")) {
+                HttpdLogAccess(cfg, remote, req.method, req.target, req.version,
+                               active.stream_status, active.stream_bytes,
+                               HttpNowMs() - t0);
+                return count + 1;
+            }
+            if (!active.ended && !active.failed) {
+                HttpdSendAll(fd, ssl, "0\r\n\r\n", cfg.io_timeout_ms);
+            }
+            HttpdLogAccess(cfg, remote, req.method, req.target, req.version,
+                           active.stream_status, active.stream_bytes,
+                           HttpNowMs() - t0);
+            count++;
+            if (!keep || active.failed) {
+                break;
+            }
+            continue;
+        }
+
+        if (!hok) {
             fprintf(stderr, "httpd: handler '%s' failed for %s %s\n",
                     handler.c_str(), req.method.c_str(), req.path.c_str());
-            HttpdSendError(fd, head, 500, "Internal Server Error", cfg.io_timeout_ms);
+            HttpdSendError(fd, ssl, head, 500, "Internal Server Error",
+                           cfg.io_timeout_ms);
+            HttpdLogAccess(cfg, remote, req.method, req.target, req.version,
+                           500, 22, HttpNowMs() - t0);
             return count + 1;
         }
 
@@ -4106,15 +4828,18 @@ static long long HttpdServeConnection(Context* cx, List* module, int fd,
         if (!HttpdParseResponse(respTerm, status, rheaders, body, perr)) {
             fprintf(stderr, "httpd: invalid response from handler '%s': %s\n",
                     handler.c_str(), perr.c_str());
-            HttpdSendError(fd, head, 500, "Internal Server Error", cfg.io_timeout_ms);
+            HttpdSendError(fd, ssl, head, 500, "Internal Server Error",
+                           cfg.io_timeout_ms);
+            HttpdLogAccess(cfg, remote, req.method, req.target, req.version,
+                           500, 22, HttpNowMs() - t0);
             return count + 1;
         }
-        bool keep = req.keepalive;
-        if (remaining >= 0 && count + 1 >= remaining) {
-            keep = false;
-        }
-        bool sent = HttpdSendResponse(fd, head, status, rheaders, body, keep,
+        bool sent = HttpdSendResponse(fd, ssl, head, status, rheaders, body, keep,
                                       cfg.io_timeout_ms);
+        size_t logsent = (head || status == 204 || status == 304
+                          || (status >= 100 && status < 200)) ? 0 : body.size();
+        HttpdLogAccess(cfg, remote, req.method, req.target, req.version,
+                       status, logsent, HttpNowMs() - t0);
         count++;
         if (!sent || !keep) {
             break;
@@ -4140,6 +4865,107 @@ static bool HttpdParseSize(const std::string& s, long long& val)
 }
 
 } /* namespace */
+
+static void HttpdWorkerLoop(int lfd, Context* cx, List* module, const std::string& handler,
+                            const HttpdConfig& cfg, long long maxreq)
+{
+    while (!HttpdStopping()) {
+        if (maxreq > 0 && GShared != NULL && GShared->served >= maxreq) {
+            if (GShared != NULL) {
+                GShared->stop = 1;
+            }
+            break;
+        }
+        struct pollfd p;
+        p.fd = lfd;
+        p.events = POLLIN;
+        p.revents = 0;
+        int pr = poll(&p, 1, 200);
+        if (pr < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        if (pr == 0) {
+            continue;
+        }
+        for (;;) {
+            if (HttpdStopping()) {
+                break;
+            }
+            struct sockaddr_storage peer;
+            socklen_t plen = sizeof(peer);
+            int cfd = accept(lfd, (struct sockaddr*)&peer, &plen);
+            if (cfd < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                if (HttpdWouldBlock()) {
+                    break;
+                }
+                break;
+            }
+            HttpdSetNonblock(cfd);
+            char ip[INET6_ADDRSTRLEN];
+            ip[0] = '\0';
+            if (peer.ss_family == AF_INET) {
+                inet_ntop(AF_INET, (void*)&((struct sockaddr_in*)&peer)->sin_addr,
+                          ip, sizeof(ip));
+            } else if (peer.ss_family == AF_INET6) {
+                inet_ntop(AF_INET6, (void*)&((struct sockaddr_in6*)&peer)->sin6_addr,
+                          ip, sizeof(ip));
+            }
+            if (ip[0] == '\0') {
+                snprintf(ip, sizeof(ip), "%s", "unknown");
+            }
+
+            long long remaining = -1;
+            if (maxreq > 0) {
+                long long nowserved = (GShared != NULL) ? GShared->served : 0;
+                remaining = maxreq - nowserved;
+                if (remaining <= 0) {
+                    if (GShared != NULL) {
+                        GShared->stop = 1;
+                    }
+                    close(cfd);
+                    break;
+                }
+            }
+
+            void* ssl = NULL;
+            if (cfg.tls_ctx != NULL) {
+                ssl = GTls.SSL_new(cfg.tls_ctx);
+                if (ssl == NULL) {
+                    close(cfd);
+                    continue;
+                }
+                std::string terr;
+                if (!HttpdTlsAccept(ssl, cfd, cfg.io_timeout_ms, terr)) {
+                    fprintf(stderr, "httpd: TLS handshake from %s failed: %s\n",
+                            ip, terr.c_str());
+                    GTls.SSL_free(ssl);
+                    close(cfd);
+                    continue;
+                }
+            }
+            long long got = HttpdServeConnection(cx, module, cfd, ssl, handler,
+                                                 std::string(ip), cfg, remaining);
+            if (ssl != NULL) {
+                GTls.SSL_shutdown(ssl);
+                GTls.SSL_free(ssl);
+            }
+            close(cfd);
+            if (GShared != NULL) {
+                __sync_add_and_fetch((long long*)&GShared->served, got);
+            }
+            if (maxreq > 0 && GShared != NULL && GShared->served >= maxreq) {
+                GShared->stop = 1;
+                break;
+            }
+        }
+    }
+}
 
 int DoHttpd(Context* cx, Node* goalscar, List* module)
 {
@@ -4264,10 +5090,60 @@ int DoHttpd(Context* cx, Node* goalscar, List* module)
                     return 0;
                 }
                 cfg.io_timeout_ms = num * 1000;
+            } else if (key == "workers") {
+                if (!HttpdParseSize(val, num) || num < 1 || num > 64) {
+                    syserr("httpd: invalid workers '%s'\n", val.c_str());
+                    return 0;
+                }
+                cfg.workers = (int)num;
+            } else if (key == "access-log") {
+                cfg.access_log = val;
+            } else if (key == "tls-cert") {
+                cfg.tls_cert = val;
+            } else if (key == "tls-key") {
+                cfg.tls_key = val;
             } else {
                 syserr("httpd: unknown option '%s'\n", key.c_str());
                 return 0;
             }
+        }
+    }
+
+    if (cfg.tls_cert.empty() != cfg.tls_key.empty()) {
+        syserr("httpd: tls-cert and tls-key must be specified together\n");
+        return 0;
+    }
+    if (!cfg.tls_cert.empty()) {
+        if (!HttpdTlsLoad()) {
+            syserr("httpd: TLS is not available (libssl not found)\n");
+            return 0;
+        }
+        void* method = GTls.TLS_server_method();
+        cfg.tls_ctx = GTls.SSL_CTX_new(method);
+        if (cfg.tls_ctx == NULL) {
+            syserr("httpd: TLS context creation failed: %s\n", HttpdTlsError().c_str());
+            return 0;
+        }
+        if (GTls.SSL_CTX_use_certificate_file(cfg.tls_ctx, cfg.tls_cert.c_str(), 1) != 1) {
+            syserr("httpd: cannot load TLS certificate '%s': %s\n",
+                   cfg.tls_cert.c_str(), HttpdTlsError().c_str());
+            GTls.SSL_CTX_free(cfg.tls_ctx);
+            cfg.tls_ctx = NULL;
+            return 0;
+        }
+        if (GTls.SSL_CTX_use_PrivateKey_file(cfg.tls_ctx, cfg.tls_key.c_str(), 1) != 1) {
+            syserr("httpd: cannot load TLS private key '%s': %s\n",
+                   cfg.tls_key.c_str(), HttpdTlsError().c_str());
+            GTls.SSL_CTX_free(cfg.tls_ctx);
+            cfg.tls_ctx = NULL;
+            return 0;
+        }
+        if (GTls.SSL_CTX_check_private_key(cfg.tls_ctx) != 1) {
+            syserr("httpd: TLS private key does not match the certificate: %s\n",
+                   HttpdTlsError().c_str());
+            GTls.SSL_CTX_free(cfg.tls_ctx);
+            cfg.tls_ctx = NULL;
+            return 0;
         }
     }
 
@@ -4280,6 +5156,9 @@ int DoHttpd(Context* cx, Node* goalscar, List* module)
     }
     if (!is_v4 && !is_v6) {
         syserr("httpd: invalid bind address '%s'\n", cfg.bind_addr.c_str());
+        if (cfg.tls_ctx != NULL) {
+            GTls.SSL_CTX_free(cfg.tls_ctx);
+        }
         return 0;
     }
 
@@ -4287,6 +5166,9 @@ int DoHttpd(Context* cx, Node* goalscar, List* module)
     int lfd = socket(family, SOCK_STREAM, 0);
     if (lfd < 0) {
         fprintf(stderr, "httpd: socket failed (port %lld)\n", port);
+        if (cfg.tls_ctx != NULL) {
+            GTls.SSL_CTX_free(cfg.tls_ctx);
+        }
         return -1;
     }
     int one = 1;
@@ -4302,6 +5184,9 @@ int DoHttpd(Context* cx, Node* goalscar, List* module)
             fprintf(stderr, "httpd: bind to %s:%lld failed: %s\n",
                     cfg.bind_addr.c_str(), port, strerror(errno));
             close(lfd);
+            if (cfg.tls_ctx != NULL) {
+                GTls.SSL_CTX_free(cfg.tls_ctx);
+            }
             return -1;
         }
     } else {
@@ -4314,6 +5199,9 @@ int DoHttpd(Context* cx, Node* goalscar, List* module)
             fprintf(stderr, "httpd: bind to %s:%lld failed: %s\n",
                     cfg.bind_addr.c_str(), port, strerror(errno));
             close(lfd);
+            if (cfg.tls_ctx != NULL) {
+                GTls.SSL_CTX_free(cfg.tls_ctx);
+            }
             return -1;
         }
     }
@@ -4321,9 +5209,27 @@ int DoHttpd(Context* cx, Node* goalscar, List* module)
         fprintf(stderr, "httpd: listen on port %lld failed: %s\n",
                 port, strerror(errno));
         close(lfd);
+        if (cfg.tls_ctx != NULL) {
+            GTls.SSL_CTX_free(cfg.tls_ctx);
+        }
         return -1;
     }
     HttpdSetNonblock(lfd);
+
+    HttpdShared* sh = (HttpdShared*)mmap(NULL, sizeof(HttpdShared),
+                                         PROT_READ | PROT_WRITE,
+                                         MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (sh == MAP_FAILED) {
+        fprintf(stderr, "httpd: mmap failed: %s\n", strerror(errno));
+        close(lfd);
+        if (cfg.tls_ctx != NULL) {
+            GTls.SSL_CTX_free(cfg.tls_ctx);
+        }
+        return -1;
+    }
+    sh->stop = 0;
+    sh->served = 0;
+    GShared = sh;
 
     struct sigaction sa_old, sa_new;
     bool sig_saved = false;
@@ -4342,65 +5248,59 @@ int DoHttpd(Context* cx, Node* goalscar, List* module)
     HttpdStopFlag = 0;
     if (sigaction(SIGINT, NULL, &sa_oldint) == 0) {
         sa_newint = sa_oldint;
-        sa_newint.sa_handler = HttpdHandleSigint;
+        sa_newint.sa_handler = HttpdHandleSignal;
         sigemptyset(&sa_newint.sa_mask);
         sa_newint.sa_flags = 0;
         if (sigaction(SIGINT, &sa_newint, NULL) == 0) {
             int_saved = true;
         }
     }
+    struct sigaction sa_oldterm, sa_newterm;
+    bool term_saved = false;
+    if (sigaction(SIGTERM, NULL, &sa_oldterm) == 0) {
+        sa_newterm = sa_oldterm;
+        sa_newterm.sa_handler = HttpdHandleSignal;
+        sigemptyset(&sa_newterm.sa_mask);
+        sa_newterm.sa_flags = 0;
+        if (sigaction(SIGTERM, &sa_newterm, NULL) == 0) {
+            term_saved = true;
+        }
+    }
 
-    long long served = 0;
     int result = 1;
-    while (maxreq == 0 || served < maxreq) {
-        if (HttpdStopFlag) {
-            break;
+    if (cfg.workers > 1) {
+        int made = 0;
+        for (int i = 0; i < cfg.workers; i++) {
+            pid_t pid = fork();
+            if (pid == 0) {
+                HttpdWorkerLoop(lfd, cx, module, handler, cfg, maxreq);
+                close(lfd);
+                _exit(0);
+            }
+            if (pid < 0) {
+                fprintf(stderr, "httpd: fork failed: %s\n", strerror(errno));
+                GShared->stop = 1;
+                result = -1;
+                break;
+            }
+            made++;
         }
-        struct pollfd p;
-        p.fd = lfd;
-        p.events = POLLIN;
-        p.revents = 0;
-        int pr = poll(&p, 1, 200);
-        if (pr < 0) {
-            if (errno == EINTR) continue;
-            fprintf(stderr, "httpd: poll failed: %s\n", strerror(errno));
+        if (made == 0 && result == 1) {
             result = -1;
-            break;
-        }
-        if (pr == 0) {
-            continue;
         }
         for (;;) {
-            struct sockaddr_storage peer;
-            socklen_t plen = sizeof(peer);
-            int cfd = accept(lfd, (struct sockaddr*)&peer, &plen);
-            if (cfd < 0) {
-                if (errno == EINTR) continue;
-                if (HttpdWouldBlock()) break;
-                break;
+            int st = 0;
+            pid_t w = waitpid(-1, &st, 0);
+            if (w > 0) {
+                continue;
             }
-            HttpdSetNonblock(cfd);
-            char ip[INET6_ADDRSTRLEN];
-            ip[0] = '\0';
-            if (peer.ss_family == AF_INET) {
-                inet_ntop(AF_INET, (void*)&((struct sockaddr_in*)&peer)->sin_addr,
-                          ip, sizeof(ip));
-            } else if (peer.ss_family == AF_INET6) {
-                inet_ntop(AF_INET6, (void*)&((struct sockaddr_in6*)&peer)->sin6_addr,
-                          ip, sizeof(ip));
+            if (w < 0 && errno == EINTR) {
+                continue;
             }
-            if (ip[0] == '\0') {
-                snprintf(ip, sizeof(ip), "%s", "unknown");
-            }
-            long long remaining = (maxreq > 0) ? (maxreq - served) : -1;
-            long long got = HttpdServeConnection(cx, module, cfd, handler,
-                                                 std::string(ip), cfg, remaining);
-            close(cfd);
-            served += got;
-            if (maxreq > 0 && served >= maxreq) {
-                break;
-            }
+            break;
         }
+    } else {
+        HttpdWorkerLoop(lfd, cx, module, handler, cfg, maxreq);
     }
     close(lfd);
     if (sig_saved) {
@@ -4409,16 +5309,667 @@ int DoHttpd(Context* cx, Node* goalscar, List* module)
     if (int_saved) {
         sigaction(SIGINT, &sa_oldint, NULL);
     }
+    if (term_saved) {
+        sigaction(SIGTERM, &sa_oldterm, NULL);
+    }
+    if (cfg.tls_ctx != NULL) {
+        GTls.SSL_CTX_free(cfg.tls_ctx);
+    }
+    munmap(sh, sizeof(HttpdShared));
+    GShared = NULL;
     return result;
 }
 
+int DoHttpStream(Context* cx, Node* goalscar, List* module)
+{
+    Node* g = goalscar->Cdr()->Val();
+    if (ListLength(g) != 2) {
+        syserr("usage : <httpstream STATUS HEADERS>\n");
+        return 0;
+    }
+    int rn;
+    Node* nstatus = g->Car()->Val();
+    if ((rn = FuncArg(cx, nstatus, goalscar, module)) <= 0) {
+        syserr("httpstream: failed in the evaluation of STATUS.\n");
+        return 0;
+    }
+    if (nstatus->kind() != ATOM) {
+        syserr("usage : <httpstream STATUS HEADERS>\n");
+        return 0;
+    }
+    long long st;
+    if (!((Atom*)nstatus)->toInt(st) || st < 200 || st > 599) {
+        syserr("usage : <httpstream STATUS HEADERS>\n");
+        return 0;
+    }
+    Node* nhdrs = g->Cdr()->Car()->Val();
+    if ((rn = FuncArg(cx, nhdrs, goalscar, module)) <= 0) {
+        syserr("httpstream: failed in the evaluation of HEADERS.\n");
+        return 0;
+    }
+    if (nhdrs != Nil && nhdrs->kind() != LIST) {
+        syserr("usage : <httpstream STATUS HEADERS>\n");
+        return 0;
+    }
+    std::vector<std::string> hs;
+    for (Node* n = nhdrs; n->kind() == LIST; n = n->Cdr()) {
+        Node* e = n->Car()->Val();
+        if (e->kind() != ATOM) {
+            syserr("usage : <httpstream STATUS HEADERS>\n");
+            return 0;
+        }
+        std::string line, norm, err;
+        ((Atom*)e)->toString(line);
+        if (!HttpdCheckResponseHeader(line, norm, err)) {
+            fprintf(stderr, "httpstream: %s\n", err.c_str());
+            return -1;
+        }
+        hs.push_back(norm);
+    }
+    std::string err;
+    if (!HttpdStreamStart((int)st, hs, err)) {
+        fprintf(stderr, "httpstream: %s\n", err.c_str());
+        return -1;
+    }
+    return 1;
+}
+
+int DoHttpStreamSend(Context* cx, Node* goalscar, List* module)
+{
+    Node* g = goalscar->Cdr()->Val();
+    if (ListLength(g) != 1) {
+        syserr("usage : <httpstreamsend STRING>\n");
+        return 0;
+    }
+    int rn;
+    Node* nstr = g->Car()->Val();
+    if ((rn = FuncArg(cx, nstr, goalscar, module)) <= 0) {
+        syserr("httpstreamsend: failed in the evaluation of the argument.\n");
+        return 0;
+    }
+    if (nstr->kind() != ATOM) {
+        syserr("usage : <httpstreamsend STRING>\n");
+        return 0;
+    }
+    std::string data;
+    ((Atom*)nstr)->toString(data);
+    std::string err;
+    if (!HttpdStreamSend(data, err)) {
+        fprintf(stderr, "httpstreamsend: %s\n", err.c_str());
+        return -1;
+    }
+    return 1;
+}
+
+int DoHttpStreamEnd(Context* cx, Node* goalscar, List* module)
+{
+    (void)cx;
+    (void)module;
+    if (goalscar->Cdr()->Val() != Nil) {
+        syserr("usage : <httpstreamend>\n");
+        return 0;
+    }
+    std::string err;
+    if (!HttpdStreamEnd(err)) {
+        fprintf(stderr, "httpstreamend: %s\n", err.c_str());
+        return -1;
+    }
+    return 1;
+}
+
+int DoWsAccept(Context* cx, Node* goalscar, List* module)
+{
+    (void)cx;
+    (void)module;
+    if (goalscar->Cdr()->Val() != Nil) {
+        syserr("usage : <wsaccept>\n");
+        return 0;
+    }
+    std::string err;
+    if (!HttpdWsAccept(err)) {
+        fprintf(stderr, "wsaccept: %s\n", err.c_str());
+        return -1;
+    }
+    return 1;
+}
+
+int DoWsSend(Context* cx, Node* goalscar, List* module)
+{
+    Node* g = goalscar->Cdr()->Val();
+    if (ListLength(g) != 1) {
+        syserr("usage : <wssend STRING>\n");
+        return 0;
+    }
+    int rn;
+    Node* nstr = g->Car()->Val();
+    if ((rn = FuncArg(cx, nstr, goalscar, module)) <= 0) {
+        syserr("wssend: failed in the evaluation of the argument.\n");
+        return 0;
+    }
+    if (nstr->kind() != ATOM) {
+        syserr("usage : <wssend STRING>\n");
+        return 0;
+    }
+    std::string data;
+    ((Atom*)nstr)->toString(data);
+    std::string err;
+    if (!HttpdWsSendFrame(1, data, err)) {
+        fprintf(stderr, "wssend: %s\n", err.c_str());
+        return -1;
+    }
+    return 1;
+}
+
+int DoWsRecv(Context* cx, Node* goalscar, List* module)
+{
+    Node* g = goalscar->Cdr()->Val();
+    if (ListLength(g) != 1) {
+        syserr("usage : <wsrecv VAR>\n");
+        return 0;
+    }
+    int rn;
+    Node* nvar = g->Car()->Val();
+    if ((rn = FuncArg(cx, nvar, goalscar, module)) <= 0) {
+        syserr("wsrecv: failed in the evaluation of the argument.\n");
+        return 0;
+    }
+    if (nvar->kind() != UNDEF) {
+        syserr("usage : <wsrecv VAR>\n");
+        return 0;
+    }
+    std::string data, err;
+    if (!HttpdWsRecv(data, err)) {
+        fprintf(stderr, "wsrecv: %s\n", err.c_str());
+        return -1;
+    }
+    Node* env = Nil->Cons(Nil);
+    SetEnv(env, nvar);
+    ((Undef*)nvar)->Set(mka(data.c_str()));
+    PushStack(cx, Nil, Nil, env);
+    return 1;
+}
 #else
 int DoHttpd(Context* cx, Node* goalscar, List* module)
 {
+    (void)cx; (void)goalscar; (void)module;
     syserr("httpd: this predicate is not supported on Windows.\n");
     return 0;
 }
+int DoHttpStream(Context* cx, Node* goalscar, List* module)
+{
+    (void)cx; (void)goalscar; (void)module;
+    syserr("httpstream: this predicate is not supported on Windows.\n");
+    return 0;
+}
+int DoHttpStreamSend(Context* cx, Node* goalscar, List* module)
+{
+    (void)cx; (void)goalscar; (void)module;
+    syserr("httpstreamsend: this predicate is not supported on Windows.\n");
+    return 0;
+}
+int DoHttpStreamEnd(Context* cx, Node* goalscar, List* module)
+{
+    (void)cx; (void)goalscar; (void)module;
+    syserr("httpstreamend: this predicate is not supported on Windows.\n");
+    return 0;
+}
+int DoWsAccept(Context* cx, Node* goalscar, List* module)
+{
+    (void)cx; (void)goalscar; (void)module;
+    syserr("wsaccept: this predicate is not supported on Windows.\n");
+    return 0;
+}
+int DoWsSend(Context* cx, Node* goalscar, List* module)
+{
+    (void)cx; (void)goalscar; (void)module;
+    syserr("wssend: this predicate is not supported on Windows.\n");
+    return 0;
+}
+int DoWsRecv(Context* cx, Node* goalscar, List* module)
+{
+    (void)cx; (void)goalscar; (void)module;
+    syserr("wsrecv: this predicate is not supported on Windows.\n");
+    return 0;
+}
 #endif
+/* ------------------------------------------------------------------ */
+/* Static files, cookies and HMAC-SHA256                               */
+/* ------------------------------------------------------------------ */
+
+namespace {
+
+static void HttpSha256Block(const unsigned char* p, unsigned int h[8])
+{
+    static const unsigned int k[64] = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u,
+        0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u,
+        0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu,
+        0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u,
+        0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u,
+        0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u,
+        0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u,
+        0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,
+        0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+    };
+    unsigned int w[64];
+    for (int i = 0; i < 16; i++) {
+        w[i] = ((unsigned int)p[i * 4] << 24)
+             | ((unsigned int)p[i * 4 + 1] << 16)
+             | ((unsigned int)p[i * 4 + 2] << 8)
+             | (unsigned int)p[i * 4 + 3];
+    }
+    for (int i = 16; i < 64; i++) {
+        unsigned int s0 = ((w[i - 15] >> 7) | (w[i - 15] << 25))
+                        ^ ((w[i - 15] >> 18) | (w[i - 15] << 14))
+                        ^ (w[i - 15] >> 3);
+        unsigned int s1 = ((w[i - 2] >> 17) | (w[i - 2] << 15))
+                        ^ ((w[i - 2] >> 19) | (w[i - 2] << 13))
+                        ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    unsigned int a = h[0], b = h[1], c = h[2], d = h[3];
+    unsigned int e = h[4], f = h[5], g = h[6], hh = h[7];
+    for (int i = 0; i < 64; i++) {
+        unsigned int S1 = ((e >> 6) | (e << 26)) ^ ((e >> 11) | (e << 21))
+                        ^ ((e >> 25) | (e << 7));
+        unsigned int ch = (e & f) ^ ((~e) & g);
+        unsigned int t1 = hh + S1 + ch + k[i] + w[i];
+        unsigned int S0 = ((a >> 2) | (a << 30)) ^ ((a >> 13) | (a << 19))
+                        ^ ((a >> 22) | (a << 10));
+        unsigned int maj = (a & b) ^ (a & c) ^ (b & c);
+        unsigned int t2 = S0 + maj;
+        hh = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+    h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+}
+
+static void HttpSha256(const std::string& data, unsigned char out[32])
+{
+    unsigned int h[8] = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+                         0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u};
+    std::vector<unsigned char> msg(data.begin(), data.end());
+    unsigned long long bitlen = (unsigned long long)data.size() * 8;
+    msg.push_back(0x80);
+    while ((msg.size() % 64) != 56) {
+        msg.push_back(0);
+    }
+    for (int i = 7; i >= 0; i--) {
+        msg.push_back((unsigned char)(bitlen >> (i * 8)));
+    }
+    for (size_t off = 0; off < msg.size(); off += 64) {
+        HttpSha256Block(&msg[off], h);
+    }
+    for (int i = 0; i < 8; i++) {
+        out[i * 4] = (unsigned char)(h[i] >> 24);
+        out[i * 4 + 1] = (unsigned char)(h[i] >> 16);
+        out[i * 4 + 2] = (unsigned char)(h[i] >> 8);
+        out[i * 4 + 3] = (unsigned char)h[i];
+    }
+}
+
+static std::string HttpHex(const unsigned char* p, size_t n)
+{
+    static const char hex[] = "0123456789abcdef";
+    std::string out;
+    for (size_t i = 0; i < n; i++) {
+        out += hex[(p[i] >> 4) & 15];
+        out += hex[p[i] & 15];
+    }
+    return out;
+}
+
+static std::string HttpHmacSha256(const std::string& key, const std::string& data)
+{
+    unsigned char k[32];
+    std::string keyblock(64, '\0');
+    if (key.size() > 64) {
+        HttpSha256(key, k);
+        memcpy(&keyblock[0], k, 32);
+    } else {
+        memcpy(&keyblock[0], key.data(), key.size());
+    }
+    std::string inner(64, '\0'), outer(64, '\0');
+    for (int i = 0; i < 64; i++) {
+        inner[i] = (char)((unsigned char)keyblock[i] ^ 0x36);
+        outer[i] = (char)((unsigned char)keyblock[i] ^ 0x5c);
+    }
+    unsigned char ih[32], oh[32];
+    HttpSha256(inner + data, ih);
+    HttpSha256(outer + std::string((const char*)ih, 32), oh);
+    return HttpHex(oh, 32);
+}
+
+static bool HttpPercentDecode(const std::string& in, std::string& out)
+{
+    out.clear();
+    for (size_t i = 0; i < in.size(); i++) {
+        if (in[i] == '%' && i + 2 < in.size()) {
+            char h1 = in[i + 1], h2 = in[i + 2];
+            int v1 = (h1 >= '0' && h1 <= '9') ? h1 - '0'
+                   : (h1 >= 'a' && h1 <= 'f') ? h1 - 'a' + 10
+                   : (h1 >= 'A' && h1 <= 'F') ? h1 - 'A' + 10 : -1;
+            int v2 = (h2 >= '0' && h2 <= '9') ? h2 - '0'
+                   : (h2 >= 'a' && h2 <= 'f') ? h2 - 'a' + 10
+                   : (h2 >= 'A' && h2 <= 'F') ? h2 - 'A' + 10 : -1;
+            if (v1 >= 0 && v2 >= 0) {
+                int v = v1 * 16 + v2;
+                if (v == 0) {
+                    return false;
+                }
+                out += (char)v;
+                i += 2;
+                continue;
+            }
+        }
+        out += in[i];
+    }
+    return true;
+}
+
+static std::string HttpMimeType(const std::string& path)
+{
+    size_t slash = path.find_last_of('/');
+    size_t dot = path.find_last_of('.');
+    if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) {
+        return "application/octet-stream";
+    }
+    std::string ext = path.substr(dot + 1);
+    for (size_t i = 0; i < ext.size(); i++) {
+        if (ext[i] >= 'A' && ext[i] <= 'Z') ext[i] = (char)(ext[i] + 32);
+    }
+    if (ext == "html" || ext == "htm") return "text/html; charset=utf-8";
+    if (ext == "css") return "text/css; charset=utf-8";
+    if (ext == "js") return "text/javascript; charset=utf-8";
+    if (ext == "json") return "application/json";
+    if (ext == "txt") return "text/plain; charset=utf-8";
+    if (ext == "xml") return "application/xml";
+    if (ext == "svg") return "image/svg+xml";
+    if (ext == "png") return "image/png";
+    if (ext == "jpg" || ext == "jpeg") return "image/jpeg";
+    if (ext == "gif") return "image/gif";
+    if (ext == "ico") return "image/x-icon";
+    if (ext == "webp") return "image/webp";
+    if (ext == "wasm") return "application/wasm";
+    if (ext == "pdf") return "application/pdf";
+    return "application/octet-stream";
+}
+
+static Node* HttpStaticResp(int status, const std::string& ctype, const std::string& body)
+{
+    Node* headers = Nil;
+    if (!ctype.empty()) {
+        headers = Cons(mka(("Content-Type: " + ctype).c_str()), headers);
+        headers = Cons(mka("X-Content-Type-Options: nosniff"), headers);
+    }
+    return Cons(mka((long long)status), Cons(headers, Cons(mka(body.c_str()), Nil)));
+}
+
+} /* namespace */
+
+#ifndef __MINGW32__
+int DoStaticFile(Context* cx, Node* goalscar, List* module)
+{
+    Node* g = goalscar->Cdr()->Val();
+    if (ListLength(g) != 3) {
+        syserr("usage : <staticfile VAR ROOT PATH>\n");
+        return 0;
+    }
+    int rn;
+    Node* nvar = g->Car()->Val();
+    if ((rn = FuncArg(cx, nvar, goalscar, module)) <= 0) {
+        syserr("staticfile: failed in the evaluation of the argument.\n");
+        return 0;
+    }
+    if (nvar->kind() != UNDEF) {
+        syserr("usage : <staticfile VAR ROOT PATH>\n");
+        return 0;
+    }
+    Node* nroot = g->Cdr()->Car()->Val();
+    if ((rn = FuncArg(cx, nroot, goalscar, module)) <= 0) {
+        syserr("staticfile: failed in the evaluation of the argument.\n");
+        return 0;
+    }
+    Node* npath = g->Cdr()->Cdr()->Car()->Val();
+    if ((rn = FuncArg(cx, npath, goalscar, module)) <= 0) {
+        syserr("staticfile: failed in the evaluation of the argument.\n");
+        return 0;
+    }
+    if (nroot->kind() != ATOM || npath->kind() != ATOM) {
+        syserr("usage : <staticfile VAR ROOT PATH>\n");
+        return 0;
+    }
+    std::string root, rawpath;
+    ((Atom*)nroot)->toString(root);
+    ((Atom*)npath)->toString(rawpath);
+
+    Node* result = NULL;
+    std::string dec;
+    if (!HttpPercentDecode(rawpath, dec) || dec.find('\\') != std::string::npos) {
+        result = HttpStaticResp(403, "text/plain; charset=utf-8", "Forbidden");
+    }
+    if (result == NULL) {
+        std::vector<std::string> parts;
+        bool bad = false;
+        size_t p = 0;
+        while (p <= dec.size()) {
+            size_t e = dec.find('/', p);
+            std::string comp = (e == std::string::npos) ? dec.substr(p)
+                                                        : dec.substr(p, e - p);
+            if (!comp.empty()) {
+                if (comp == "." || comp == "..") {
+                    bad = true;
+                    break;
+                }
+                parts.push_back(comp);
+            }
+            if (e == std::string::npos) break;
+            p = e + 1;
+        }
+        if (bad) {
+            result = HttpStaticResp(403, "text/plain; charset=utf-8", "Forbidden");
+        } else {
+            std::string rel;
+            for (size_t i = 0; i < parts.size(); i++) {
+                if (!rel.empty()) rel += '/';
+                rel += parts[i];
+            }
+            if (rel.empty()) rel = "index.html";
+            char* rootreal = realpath(root.c_str(), NULL);
+            if (rootreal == NULL) {
+                result = HttpStaticResp(404, "text/plain; charset=utf-8", "Not Found");
+            } else {
+                std::string rootstr = rootreal;
+                free(rootreal);
+                std::string full = rootstr + "/" + rel;
+                char* canon = realpath(full.c_str(), NULL);
+                if (canon == NULL) {
+                    result = HttpStaticResp(404, "text/plain; charset=utf-8", "Not Found");
+                } else {
+                    std::string canonstr = canon;
+                    free(canon);
+                    bool inside = false;
+                    if (rootstr == "/") {
+                        inside = !canonstr.empty() && canonstr[0] == '/';
+                    } else {
+                        inside = canonstr.size() > rootstr.size()
+                                 && canonstr.compare(0, rootstr.size(), rootstr) == 0
+                                 && canonstr[rootstr.size()] == '/';
+                    }
+                    if (!inside) {
+                        result = HttpStaticResp(403, "text/plain; charset=utf-8", "Forbidden");
+                    } else {
+                        struct stat st;
+                        if (stat(canonstr.c_str(), &st) != 0) {
+                            result = HttpStaticResp(404, "text/plain; charset=utf-8", "Not Found");
+                        } else if (S_ISDIR(st.st_mode)) {
+                            canonstr += "/index.html";
+                            struct stat st2;
+                            if (stat(canonstr.c_str(), &st2) != 0 || !S_ISREG(st2.st_mode)) {
+                                result = HttpStaticResp(404, "text/plain; charset=utf-8", "Not Found");
+                            } else {
+                                st = st2;
+                            }
+                        }
+                        if (result == NULL && !S_ISREG(st.st_mode)) {
+                            result = HttpStaticResp(404, "text/plain; charset=utf-8", "Not Found");
+                        }
+                        if (result == NULL && (unsigned long long)st.st_size > 16ULL * 1024ULL * 1024ULL) {
+                            result = HttpStaticResp(413, "text/plain; charset=utf-8", "Payload Too Large");
+                        }
+                        if (result == NULL) {
+                            FILE* fp = fopen(canonstr.c_str(), "rb");
+                            if (fp == NULL) {
+                                result = HttpStaticResp(403, "text/plain; charset=utf-8", "Forbidden");
+                            } else {
+                                std::string body;
+                                body.resize((size_t)st.st_size);
+                                size_t got = 0;
+                                if (st.st_size > 0) {
+                                    got = fread(&body[0], 1, (size_t)st.st_size, fp);
+                                }
+                                bool err = ferror(fp) != 0;
+                                fclose(fp);
+                                if (err || got != (size_t)st.st_size) {
+                                    result = HttpStaticResp(403, "text/plain; charset=utf-8", "Forbidden");
+                                } else if (body.find('\0') != std::string::npos) {
+                                    result = HttpStaticResp(415, "text/plain; charset=utf-8",
+                                                            "Unsupported Media Type (contains NUL)");
+                                } else {
+                                    result = HttpStaticResp(200, HttpMimeType(canonstr), body);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Node* env = Nil->Cons(Nil);
+    SetEnv(env, nvar);
+    ((Undef*)nvar)->Set(result);
+    PushStack(cx, Nil, Nil, env);
+    return 1;
+}
+
+#else
+int DoStaticFile(Context* cx, Node* goalscar, List* module)
+{
+    (void)cx;
+    (void)goalscar;
+    (void)module;
+    syserr("staticfile: this predicate is not supported on Windows.\n");
+    return 0;
+}
+#endif
+
+int DoCookieParse(Context* cx, Node* goalscar, List* module)
+{
+    Node* g = goalscar->Cdr()->Val();
+    if (ListLength(g) != 2) {
+        syserr("usage : <cookieparse VAR STRING>\n");
+        return 0;
+    }
+    int rn;
+    Node* nvar = g->Car()->Val();
+    if ((rn = FuncArg(cx, nvar, goalscar, module)) <= 0) {
+        syserr("cookieparse: failed in the evaluation of the argument.\n");
+        return 0;
+    }
+    if (nvar->kind() != UNDEF) {
+        syserr("usage : <cookieparse VAR STRING>\n");
+        return 0;
+    }
+    Node* nstr = g->Cdr()->Car()->Val();
+    if ((rn = FuncArg(cx, nstr, goalscar, module)) <= 0) {
+        syserr("cookieparse: failed in the evaluation of the argument.\n");
+        return 0;
+    }
+    if (nstr->kind() != ATOM) {
+        syserr("usage : <cookieparse VAR STRING>\n");
+        return 0;
+    }
+    std::string s;
+    ((Atom*)nstr)->toString(s);
+    Node* list = Nil;
+    size_t p = 0;
+    while (p <= s.size()) {
+        size_t e = s.find(';', p);
+        std::string part = (e == std::string::npos) ? s.substr(p) : s.substr(p, e - p);
+        part = HttpTrim(part);
+        if (!part.empty()) {
+            size_t eq = part.find('=');
+            if (eq != std::string::npos) {
+                std::string name = HttpTrim(part.substr(0, eq));
+                std::string val = HttpTrim(part.substr(eq + 1));
+                if (val.size() >= 2 && val[0] == '"' && val[val.size() - 1] == '"') {
+                    val = val.substr(1, val.size() - 2);
+                }
+                if (!name.empty()) {
+                    list = Append(list, MkList(MkList(mka(name.c_str()), mka(val.c_str()))));
+                }
+            }
+        }
+        if (e == std::string::npos) break;
+        p = e + 1;
+    }
+    Node* env = Nil->Cons(Nil);
+    SetEnv(env, nvar);
+    ((Undef*)nvar)->Set(list);
+    PushStack(cx, Nil, Nil, env);
+    return 1;
+}
+
+int DoHmacSha256(Context* cx, Node* goalscar, List* module)
+{
+    Node* g = goalscar->Cdr()->Val();
+    if (ListLength(g) != 3) {
+        syserr("usage : <hmacsha256 VAR STRING KEY>\n");
+        return 0;
+    }
+    int rn;
+    Node* nvar = g->Car()->Val();
+    if ((rn = FuncArg(cx, nvar, goalscar, module)) <= 0) {
+        syserr("hmacsha256: failed in the evaluation of the argument.\n");
+        return 0;
+    }
+    if (nvar->kind() != UNDEF) {
+        syserr("usage : <hmacsha256 VAR STRING KEY>\n");
+        return 0;
+    }
+    Node* nstr = g->Cdr()->Car()->Val();
+    if ((rn = FuncArg(cx, nstr, goalscar, module)) <= 0) {
+        syserr("hmacsha256: failed in the evaluation of the argument.\n");
+        return 0;
+    }
+    Node* nkey = g->Cdr()->Cdr()->Car()->Val();
+    if ((rn = FuncArg(cx, nkey, goalscar, module)) <= 0) {
+        syserr("hmacsha256: failed in the evaluation of the argument.\n");
+        return 0;
+    }
+    if (nstr->kind() != ATOM || nkey->kind() != ATOM) {
+        syserr("usage : <hmacsha256 VAR STRING KEY>\n");
+        return 0;
+    }
+    std::string data, key;
+    ((Atom*)nstr)->toString(data);
+    ((Atom*)nkey)->toString(key);
+    std::string hex = HttpHmacSha256(key, data);
+    Node* env = Nil->Cons(Nil);
+    SetEnv(env, nvar);
+    ((Undef*)nvar)->Set(mka(hex.c_str()));
+    PushStack(cx, Nil, Nil, env);
+    return 1;
+}
 
 int DoUrlDecode(Context* cx, Node* goalscar, List* module)
 {

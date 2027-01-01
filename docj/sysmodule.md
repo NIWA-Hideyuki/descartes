@@ -617,7 +617,7 @@ HTTPSでREST APIにリクエストを送り、HTTPステータスコード、レ
 
 HTTP サーバを起動します。既定では IPv4 の 0.0.0.0:ポート で待ち受けます。HTTP/1.0 と HTTP/1.1 に対応し、keep-alive とチャンク形式のリクエストボディを扱えます。接続は 1 つずつ順番に処理します（並列処理はしません）。
 
-最大リクエスト数は応答を返すリクエストの数の上限です（エラー応答も数に含みます。何も送らずに閉じた接続は数えません）。keep-alive で同じ接続から複数リクエストを処理した場合は、その都度数えます。0 を指定すると SIGINT（Ctrl-C）を受けるまで動き続け、SIGINT を受けると true で終了します。1 以上のときはその数のリクエストを処理すると true で終了します（上限に達する最後の応答は Connection: close になります）。
+最大リクエスト数は応答を返すリクエストの数の上限です（エラー応答も数に含みます。何も送らずに閉じた接続は数えません）。keep-alive で同じ接続から複数リクエストを処理した場合は、その都度数えます。0 を指定すると SIGINT（Ctrl-C）または SIGTERM を受けるまで動き続け、SIGINT/SIGTERM を受けると true で終了します。1 以上のときはその数のリクエストを処理すると true で終了します（上限に達する最後の応答は Connection: close になります）。
 
 オプション（省略可）は `(キー 値)` の組のリストです。`()` はすべて既定値です。
 
@@ -627,6 +627,12 @@ HTTP サーバを起動します。既定では IPv4 の 0.0.0.0:ポート で�
 - "max-header-bytes": リクエスト行を含むヘッダ部の最大バイト数（256〜67108864）。既定 16384
 - "max-body": リクエストボディの最大バイト数（1〜1073741824）。既定 1048576
 - "timeout": リクエスト読み取り・応答書き込みの I/O タイムアウト秒（1〜3600）。既定 10
+- "workers": 並列処理するワーカープロセス数（1〜64）。既定 1。2 以上では prefork し、各ワーカーが別プロセスで待受けと接続処理を順番に行います。ワーカー間で handler の assert/retract による状態は共有されません。最大リクエスト数は全ワーカーの合計で数えますが、並列時は上限を最大 workers-1 件程度超えることがあります
+- "access-log": アクセスログのファイルパス。指定するとリクエストごとに `remote - - [日時] "METHOD target HTTP/x.y" ステータス バイト数 処理ms` 形式の行を追記します（既定なし）
+- "tls-cert": PEM 形式のサーバ証明書ファイル。指定すると待受けを TLS にします（"tls-key" と両方必要）
+- "tls-key": PEM 形式の秘密鍵ファイル
+
+TLS は実行時に libssl.so.3 または libssl.so を dlopen して使用します（ビルド時の OpenSSL ヘッダやリンクは不要）。ライブラリが見つからない場合や証明書・鍵の読み込みに失敗した場合は usage エラーになります。TLS の待受けでは平文 HTTP の接続は受け付けません。
 
 ハンドラは述語名のアトムで指定し、リクエストごとに `<ハンドラ リクエスト レスポンス>` の形で呼び出されます。ハンドラはレスポンス変数を `(ステータス ヘッダ ボディ)` に単一化します。
 
@@ -660,9 +666,10 @@ HTTP サーバを起動します。既定では IPv4 の 0.0.0.0:ポート で�
 - 応答のステータス行は常に HTTP/1.1 です（リクエストが HTTP/1.0 でも）
 - keep-alive: HTTP/1.1 では Connection: close がなければ応答は Connection: keep-alive になり、同じ接続で次のリクエストを処理します。HTTP/1.0 では Connection: keep-alive がある場合のみ継続します。keep-alive でバッファに残ったパイプライン済みのリクエストも順に処理します。エラー応答（400/408/413/431/500 など）の後と、最大リクエスト数に達する最後の応答では Connection: close になって接続を閉じます。
 - リクエストの読み取りと応答の書き込みは timeout オプション（既定 10 秒）でタイムアウトします。読み取りタイムアウトは 408 を返しますが、何も受信していない接続（接続直後や keep-alive の待機中）は応答を返さずに閉じます。応答の書き込みがタイムアウトした場合は接続を閉じます。これは I/O の制限で、ハンドラの実行時間には上限がありません（逐次処理なので長時間ブロックするとサーバ全体が止まります）
-- 接続は 1 つずつ順番に処理します（並列処理はしません）。遅いクライアントが 1 つあると最大 timeout 秒すべてのリクエストが待たされます。インターネットに公開する場合は前段に nginx や Caddy などのリバースプロキシを置き、TLS 終端に加えて接続バッファリング・同時接続数制限・タイムアウトを任せ、bind オプションやファイアウォールでループバックまたは内部ネットワークからだけ到達できるようにしてください。設定例は example/httpd-nginx.conf と example/httpd-Caddyfile を参照してください。
+- workers が 1（既定）のとき接続は 1 つずつ順番に処理します（並列処理はしません）。遅いクライアントが 1 つあると最大 timeout 秒すべてのリクエストが待たされます。workers を 2 以上にすると、その数のワーカープロセスが並列に接続を処理します。インターネットに公開する場合は前段に nginx や Caddy などのリバースプロキシを置き、TLS 終端に加えて接続バッファリング・同時接続数制限・タイムアウトを任せ、bind オプションやファイアウォールでループバックまたは内部ネットワークからだけ到達できるようにしてください。設定例は example/httpd-nginx.conf と example/httpd-Caddyfile を参照してください。
 - ハンドラが失敗した場合、不正なレスポンスを返した場合、またはハンドラ内で syserr を起こす誤り（引数の usage エラーなど）が発生した場合は 500 Internal Server Error を返し、理由を標準エラー出力に表示します。サーバはそのまま動作を続けます
-- HTTPS には対応していません。TLS は前段の nginx/Caddy などで終端してください
+- tls-cert/tls-key を指定しない限り HTTPS には対応しません。TLS は前段の nginx/Caddy などで終端するか、tls-cert/tls-key オプションを使用してください
+- SIGINT と SIGTERM は graceful shutdown として扱います。新しい接続の受付を止め、処理中のハンドラと応答を終わらせ、keep-alive の待機中接続を閉じてから true で終了します（ハンドラの実行中は終了を待ちます）
 - Windows では未対応です
 
 例:
@@ -681,6 +688,63 @@ HTTP サーバを起動します。既定では IPv4 の 0.0.0.0:ポート で�
 ```
 ? ::sys <httpd 8080 0 handle (("bind" "127.0.0.1") ("max-body" 65536) ("timeout" 5))>;
 ```
+
+### ストリーミング（SSE/チャンク応答）と WebSocket
+
+ハンドラの中で以下の述語を呼ぶと、応答を逐次的に書き出せます（チャンク転送）。ストリーミングや WebSocket を使ったハンドラは、レスポンス変数を `streamed` アトムに単一化して終了します。
+
+- `::sys <httpstream ステータス ヘッダ>`: チャンク転送の応答ヘッダを送信してストリーミングを開始します。ステータスは 200〜599（204/304/1xx と HEAD は不可）、ヘッダは `(ステータス ヘッダ ボディ)` と同じ "Name: value" 文字列のリストです。Connection と Transfer-Encoding はサーバが設定します。開始後に handler が失敗した場合や `streamed` を返さなかった場合は接続を閉じます。
+- `::sys <httpstreamsend 文字列>`: 1 チャンクを送ります。空文字列は何もしません。書き込みに失敗した場合は unknown を返します（クライアント切断の検出に使えます）。
+- `::sys <httpstreamend>`: 終端チャンク（0 バイトチャンク）を送ります。呼ばずに handler が `streamed` で成功した場合はサーバが自動で送ります。
+- `::sys <wsaccept>`: WebSocket のアップグレード要求（GET、HTTP/1.1、Upgrade: websocket、Sec-WebSocket-Key、Sec-WebSocket-Version: 13）を検証して 101 Switching Protocols と Sec-WebSocket-Accept を送ります。Sec-WebSocket-Version は 13 が必要です。
+- `::sys <wssend 文字列>`: テキストフレームを送ります。
+- `::sys <wsrecv 変数>`: 次のテキストメッセージを変数に設定します。ping には自動で pong を返し、分割フレーム（continuation）は結合します。バイナリフレームと NUL を含むテキストは未対応（unknown を返して接続を閉じます）。close フレームを受けると unknown を返します。読み取りが timeout オプションの時間を超えた場合も unknown を返します。
+
+SSE の例:
+
+```
+<sse #req #res>
+    ::sys <httpstream 200 ("Content-Type: text/event-stream" "Cache-Control: no-cache")>
+    ::sys <httpstreamsend "data: first
+
+">
+    ::sys <httpstreamsend "data: second
+
+">
+    <is #res streamed>;
+
+? ::sys <httpd 8080 0 sse>;
+```
+
+WebSocket エコーの例:
+
+```
+<ws #req #res>
+    ::sys <wsaccept>
+    ::sys <wsrecv #msg>
+    ::sys <concat #reply ("echo: " #msg)>
+    ::sys <wssend #reply>
+    <is #res streamed>;
+
+? ::sys <httpd 8080 0 ws>;
+```
+
+### `::sys <staticfile 変数 ROOT PATH>`
+
+ROOT ディレクトリの下で PATH に対応するファイルを読み、レスポンス項 `(ステータス ヘッダ ボディ)` を変数に設定します。PATH は `%XX` をデコードして `/` 区切りで解釈し、`.` や `..` を含む場合は 403、ROOT の外へ出るシンボリックリンクも 403 です。ディレクトリの場合は `index.html` を探します。
+
+- 成功: 200、Content-Type（拡張子から判定: html/css/js/json/txt/xml/svg/png/jpg/gif/ico/webp/wasm/pdf、その他は application/octet-stream）、`X-Content-Type-Options: nosniff`、ファイル内容
+- 見つからない: 404　/　ROOT 外・権限なし: 403　/　16MiB 超: 413
+- NUL バイトを含むファイル（バイナリ）は文字列アトムで扱えないため 415 を返します
+- Windows では未対応です
+
+### `::sys <cookieparse 変数 文字列>`
+
+Cookie ヘッダの値（例 `a=1; b=2`）を `(("a" "1") ("b" "2"))` の組のリストに解析して変数に設定します。名前・値の前後の空白は除去し、値が `"..."` で囲まれている場合は引用符を外します。名前が空の要素と `=` のない要素は無視します。
+
+### `::sys <hmacsha256 変数 文字列 キー>`
+
+文字列の HMAC-SHA256 を小文字 16 進数（64 文字）で計算して変数に設定します。Cookie の署名やセッショントークンの検証に使用できます。
 
 ### `::sys <urlencode 変数 文字列>`
 

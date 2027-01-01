@@ -609,7 +609,7 @@ For security, the following restrictions apply.
 
 Starts an HTTP server. By default it listens on IPv4 0.0.0.0:PORT. HTTP/1.0 and HTTP/1.1 are supported, including keep-alive and chunked request bodies. Connections are handled one at a time (no parallelism).
 
-MAX-REQUESTS is the number of requests to which a response is sent (error responses count; connections closed without sending anything do not; each request served over a keep-alive connection counts). With 0 the server runs until SIGINT (Ctrl-C) and then returns true; with 1 or more it returns true after serving that many requests (the last response gets Connection: close).
+MAX-REQUESTS is the number of requests to which a response is sent (error responses count; connections closed without sending anything do not; each request served over a keep-alive connection counts). With 0 the server runs until SIGINT (Ctrl-C) or SIGTERM and then returns true; with 1 or more it returns true after serving that many requests (the last response gets Connection: close).
 
 OPTIONS (optional) is a list of (key value) pairs; `()` uses all defaults.
 
@@ -619,6 +619,12 @@ OPTIONS (optional) is a list of (key value) pairs; `()` uses all defaults.
 - "max-header-bytes": maximum header block size including the request line in bytes (256..67108864); default 16384
 - "max-body": maximum request body bytes (1..1073741824); default 1048576
 - "timeout": I/O timeout in seconds for reading requests and writing responses (1..3600); default 10
+- "workers": number of worker processes (1..64); default 1. With 2 or more the server prefork()s that many worker processes that each accept and serve connections sequentially. Handler state changed with assert/retract is not shared between workers. MAX-REQUESTS counts the total over all workers; under parallelism the limit can be exceeded by up to about workers-1 requests
+- "access-log": path of the access log file. When set, each request appends a line `remote - - [date] "METHOD target HTTP/x.y" status bytes ms` (default off)
+- "tls-cert": PEM server certificate file; enables TLS when given (requires "tls-key")
+- "tls-key": PEM private key file
+
+TLS uses libssl.so.3 or libssl.so loaded at run time with dlopen (no OpenSSL headers or link flags are needed at build time). If the library is missing or the certificate/key cannot be loaded, it is a usage error. A TLS listener does not accept plain HTTP connections.
 
 HANDLER is an atom naming a predicate. For each request the server calls `<HANDLER REQUEST RESPONSE>`. The handler must unify RESPONSE with `(STATUS HEADERS BODY)`:
 
@@ -652,9 +658,10 @@ Limits and behaviour:
 - The response status line is always HTTP/1.1, even for HTTP/1.0 requests
 - keep-alive: For HTTP/1.1 the response has Connection: keep-alive unless the request has Connection: close, and the same connection serves the next request. For HTTP/1.0 the connection is kept only when the request has Connection: keep-alive. Pipelined requests already in the buffer are processed in order while the connection stays open. After an error response (400/408/413/431/500 etc.) and on the last response when MAX-REQUESTS is reached, Connection: close is sent and the connection is closed
 - Reading a request and writing a response time out after the timeout option (default 10 seconds). A read timeout returns 408, except that a connection that has sent nothing (just connected or idle keep-alive) is closed without a response. A write timeout closes the connection. These are I/O limits only: handler execution time is not limited (since connections are handled sequentially, a long-blocking handler stalls the whole server)
-- Connections are handled one at a time (no parallelism); one slow client can delay all requests for up to the timeout. When exposing the server to the internet, put a reverse proxy such as nginx or Caddy in front to terminate TLS and provide connection buffering, concurrency limits and timeouts, and use the bind option or a firewall to allow only loopback or internal networks to reach descartes (the default bind is 0.0.0.0). See example/httpd-nginx.conf and example/httpd-Caddyfile for configuration samples
+- With workers = 1 (default) connections are handled one at a time (no parallelism); one slow client can delay all requests for up to the timeout. With workers >= 2 that many worker processes handle connections in parallel. When exposing the server to the internet, put a reverse proxy such as nginx or Caddy in front to terminate TLS and provide connection buffering, concurrency limits and timeouts, and use the bind option or a firewall to allow only loopback or internal networks to reach descartes (the default bind is 0.0.0.0). See example/httpd-nginx.conf and example/httpd-Caddyfile for configuration samples
 - If the handler fails, returns an invalid response, or raises syserr inside the handler (e.g. an argument usage error), 500 Internal Server Error is sent and the reason is printed to standard error; the server keeps running
-- HTTPS is not supported; terminate TLS with nginx/Caddy in front
+- HTTPS is not supported unless tls-cert/tls-key are given; terminate TLS with nginx/Caddy in front or enable TLS with those options
+- SIGINT and SIGTERM perform a graceful shutdown: stop accepting new connections, finish the current handler and response, close idle keep-alive connections, then return true (a running handler is waited for)
 - Not supported on Windows
 
 Example:
@@ -673,6 +680,63 @@ With options (localhost only, body up to 64KiB, timeout 5 seconds):
 ```
 ? ::sys <httpd 8080 0 handle (("bind" "127.0.0.1") ("max-body" 65536) ("timeout" 5))>;
 ```
+
+### Streaming (SSE/chunked responses) and WebSocket
+
+Inside a handler the following predicates write a response incrementally (chunked transfer). A handler that streams or uses WebSocket unifies its RESPONSE variable with the atom `streamed`.
+
+- `::sys <httpstream STATUS HEADERS>`: sends the response headers with chunked transfer and starts streaming. STATUS is 200..599 (not 204/304/1xx or HEAD); HEADERS is a list of "Name: value" strings. Connection and Transfer-Encoding are set by the server. If the handler fails afterwards or does not return `streamed`, the connection is closed.
+- `::sys <httpstreamsend STRING>`: sends one chunk (an empty string does nothing). On a write failure it returns unknown (useful to detect a disconnected client).
+- `::sys <httpstreamend>`: sends the terminating zero chunk. If omitted and the handler succeeds with `streamed`, the server sends it automatically.
+- `::sys <wsaccept>`: validates a WebSocket upgrade request (GET, HTTP/1.1, Upgrade: websocket, Sec-WebSocket-Key, Sec-WebSocket-Version: 13) and sends 101 Switching Protocols with Sec-WebSocket-Accept.
+- `::sys <wssend STRING>`: sends a text frame.
+- `::sys <wsrecv VAR>`: receives the next text message into VAR. Ping frames are answered with pong automatically and fragmented (continuation) frames are joined. Binary frames and text containing NUL are not supported (returns unknown and closes the connection). A close frame returns unknown. A read exceeding the timeout option also returns unknown.
+
+SSE example:
+
+```
+<sse #req #res>
+    ::sys <httpstream 200 ("Content-Type: text/event-stream" "Cache-Control: no-cache")>
+    ::sys <httpstreamsend "data: first
+
+">
+    ::sys <httpstreamsend "data: second
+
+">
+    <is #res streamed>;
+
+? ::sys <httpd 8080 0 sse>;
+```
+
+WebSocket echo example:
+
+```
+<ws #req #res>
+    ::sys <wsaccept>
+    ::sys <wsrecv #msg>
+    ::sys <concat #reply ("echo: " #msg)>
+    ::sys <wssend #reply>
+    <is #res streamed>;
+
+? ::sys <httpd 8080 0 ws>;
+```
+
+### `::sys <staticfile VAR ROOT PATH>`
+
+Reads the file under ROOT addressed by PATH and unifies VAR with the response term `(STATUS HEADERS BODY)`. PATH is percent-decoded (`%XX`) and split on `/`; path components `.` or `..` return 403, and symlinks escaping ROOT also return 403. For a directory, `index.html` is tried.
+
+- Success: 200 with Content-Type from the extension (html/css/js/json/txt/xml/svg/png/jpg/gif/ico/webp/wasm/pdf, otherwise application/octet-stream), `X-Content-Type-Options: nosniff`, and the file body
+- Missing file: 404 / outside ROOT or unreadable: 403 / larger than 16MiB: 413
+- Files containing NUL bytes (binary) cannot be represented as string atoms and return 415
+- Not supported on Windows
+
+### `::sys <cookieparse VAR STRING>`
+
+Parses a Cookie header value (e.g. `a=1; b=2`) into a list of pairs `(("a" "1") ("b" "2"))` and sets VAR to it. Names and values are trimmed, and surrounding double quotes around a value are removed. Elements without `=` or with an empty name are ignored.
+
+### `::sys <hmacsha256 VAR STRING KEY>`
+
+Computes the HMAC-SHA256 of STRING with KEY as lowercase hex (64 characters) and sets VAR to it. Useful for signing cookies or verifying session tokens.
 
 ### `::sys <urlencode VAR STRING>`
 
