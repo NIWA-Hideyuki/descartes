@@ -137,6 +137,9 @@ opthelp ()
   printf (" -t, --trace\ttrace becomes effective\n");
   printf (" -r, --result\tresult is not displayed\n");
   printf ("\n");
+  printf (" -A, --net-allow HOSTS\tallow HTTPS access to HOSTS (comma separated)\n");
+  printf ("     --net-ca-cert FILE\tuse FILE as the CA bundle for HTTPS\n");
+  printf ("\n");
 }
 
 int sigint_flag = 0;
@@ -251,6 +254,8 @@ main (int argc, char **argv)
     {"sjis", 0, 0, 's'},
     {"trace", 0, 0, 't'},
     {"result", 0, 0, 'r'},
+    {"net-allow", 1, 0, 'A'},
+    {"net-ca-cert", 1, 0, 'C'},
     {0, 0, 0, 0}
   };
 
@@ -271,7 +276,7 @@ main (int argc, char **argv)
       int this_option_optind = optind ? optind : 1;
       int option_index = 0;
 
-      optc = getopt_long (argc, argv, "h?vuestr",
+      optc = getopt_long (argc, argv, "h?vuestrA:C:",
 			  long_options, &option_index);
       if (optc == -1)
 	{
@@ -303,7 +308,13 @@ main (int argc, char **argv)
 	case 'r':
 	  resultflg = 0;
 	  break;
-	default:
+	case 'A':
+	  SetNetAllow (optarg);
+	  break;
+	case 'C':
+	  SetNetCaCert (optarg);
+	  break;
+	default :
 	  opthelp ();
 	  exit (0);
 	  break;

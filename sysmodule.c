@@ -89,6 +89,29 @@ extern Node* EUCChar(char* str);
 
 extern FILE* MksTemp(char* templ);
 
+/* Network options supplied on the command line (--net-allow/--net-ca-cert). */
+static std::string NetAllowSpec;
+static std::string NetCaCertPath;
+
+void SetNetAllow(const char* spec)
+{
+	if (spec == NULL || spec[0] == '\0') {
+		return;
+	}
+	if (!NetAllowSpec.empty()) {
+		NetAllowSpec += ",";
+	}
+	NetAllowSpec += spec;
+}
+
+void SetNetCaCert(const char* path)
+{
+	if (path == NULL || path[0] == '\0') {
+		return;
+	}
+	NetCaCertPath = path;
+}
+
 
 int CmdArgs(Context* cx, Node* goalscar, List* module);
 int DlibPath(Context* cx, Node* goalscar, List* module);
@@ -2266,7 +2289,7 @@ int DoOpenWP(Context* cx, Node* goalscar, List* module)
 /*                                                                     */
 /*  The transfer is performed by the system curl executable (no shell  */
 /*  is involved), HTTPS only, TLS verification always enabled, no      */
-/*  redirects, host allowlist via DESCARTES_NET_ALLOW.                 */
+/*  redirects, host allowlist via --net-allow.                          */
 /* ------------------------------------------------------------------ */
 
 namespace {
@@ -2328,12 +2351,11 @@ static std::string HttpDec(int n)
 /* returns 0: network disabled, 1: host denied, 2: allowed */
 static int HttpHostAccess(const std::string& host, int port)
 {
-	const char* env = getenv("DESCARTES_NET_ALLOW");
-	if (env == NULL || env[0] == '\0') {
+	if (NetAllowSpec.empty()) {
 		return 0;
 	}
 	bool any = false;
-	const char* p = env;
+	const char* p = NetAllowSpec.c_str();
 	while (*p) {
 		const char* q = p;
 		while (*q && *q != ',') q++;
@@ -2601,12 +2623,13 @@ static const char* HttpFindCurl()
 static bool HttpWriteBodyFile(HttpTempFile& tf, const std::string& body,
                               std::string& err)
 {
-	if (tmppath == NULL || tmppath[0] == '\0') {
-		err = "temporary directory is not set";
-		return false;
-	}
+#ifdef P_tmpdir
+	const char* tmpdir = P_tmpdir;
+#else
+	const char* tmpdir = "/tmp";
+#endif
 	char tmpl[MAXPATHLEN];
-	int n = snprintf(tmpl, sizeof(tmpl), "%s/descartes-body-XXXXXX", tmppath);
+	int n = snprintf(tmpl, sizeof(tmpl), "%s/descartes-body-XXXXXX", tmpdir);
 	if (n < 0 || (size_t)n >= sizeof(tmpl)) {
 		err = "temporary path is too long";
 		return false;
@@ -2656,6 +2679,11 @@ static bool HttpPerform(const std::string& url, const std::string& method,
 	cfg += "url = ";
 	HttpCurlQuote(url, cfg);
 	cfg += "\n";
+	if (!NetCaCertPath.empty()) {
+		cfg += "cacert = ";
+		HttpCurlQuote(NetCaCertPath, cfg);
+		cfg += "\n";
+	}
 	if (method != "HEAD") {
 		cfg += "request = ";
 		HttpCurlQuote(method, cfg);
@@ -2707,6 +2735,10 @@ static bool HttpPerform(const std::string& url, const std::string& method,
 	av.push_back("--max-redirs");
 	av.push_back("0");
 	av.push_back("--globoff");
+	av.push_back("--proxy");
+	av.push_back("");
+	av.push_back("--noproxy");
+	av.push_back("*");
 	av.push_back("--tlsv1.2");
 	av.push_back("--connect-timeout");
 	av.push_back("10");
@@ -2747,7 +2779,8 @@ static bool HttpPerform(const std::string& url, const std::string& method,
 		close(cfgp[0]); close(cfgp[1]);
 		close(outp[0]); close(outp[1]);
 		close(errp[0]); close(errp[1]);
-		execv(curlpath, (char* const*)&av[0]);
+		char* const empty_env[] = { NULL };
+		execve(curlpath, (char* const*)&av[0], empty_env);
 		_exit(127);
 	}
 
@@ -3136,11 +3169,11 @@ int DoHttp(Context* cx, Node* goalscar, List* module)
 
 	int access = HttpHostAccess(host, port);
 	if (access == 0) {
-		fprintf(stderr, "http: network access is disabled; set DESCARTES_NET_ALLOW to a comma-separated host allowlist\n");
+		fprintf(stderr, "http: network access is disabled; use --net-allow to list allowed hosts\n");
 		return -1;
 	}
 	if (access == 1) {
-		fprintf(stderr, "http: host '%s' is not allowed by DESCARTES_NET_ALLOW\n", host.c_str());
+		fprintf(stderr, "http: host '%s' is not allowed by --net-allow\n", host.c_str());
 		return -1;
 	}
 

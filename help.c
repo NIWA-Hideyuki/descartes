@@ -955,10 +955,11 @@ int HelpPrint(std::string s)
 		printf("	HEADERS is a list of 'Name: value' strings, BODY is a string.\n");
 		printf("	Only https:// URLs are allowed and TLS certificates are always\n");
 		printf("	verified. Redirects are not followed.\n");
-		printf("	Hosts that may be accessed must be listed in the environment\n");
-		printf("	variable DESCARTES_NET_ALLOW (comma separated: host,\n");
-		printf("	*.domain, host:port, *). The request is sent by the system\n");
-		printf("	curl command. (It does not operate on Windows.)\n");
+		printf("	Hosts that may be accessed must be listed with the\n");
+		printf("	--net-allow option (comma separated: host, *.domain,\n");
+		printf("	host:port, *). --net-ca-cert FILE sets a CA bundle.\n");
+		printf("	The request is sent by the system curl command with an\n");
+		printf("	empty environment. (It does not operate on Windows.)\n");
 		printf("\n");
 	} else if ((s == "urlencode") ) { 
 		printf("::sys <urlencode VAR STRING>\n");
@@ -3942,10 +3943,11 @@ int HelpSys(const char* name)
 	printf("	HEADERS is a list of 'Name: value' strings, BODY is a string.\n");
 	printf("	Only https:// URLs are allowed and TLS certificates are always\n");
 	printf("	verified. Redirects are not followed.\n");
-	printf("	Hosts that may be accessed must be listed in the environment\n");
-	printf("	variable DESCARTES_NET_ALLOW (comma separated: host,\n");
-	printf("	*.domain, host:port, *). The request is sent by the system\n");
-	printf("	curl command. (It does not operate on Windows.)\n");
+	printf("	Hosts that may be accessed must be listed with the\n");
+	printf("	--net-allow option (comma separated: host, *.domain,\n");
+	printf("	host:port, *). --net-ca-cert FILE sets a CA bundle.\n");
+	printf("	The request is sent by the system curl command with an\n");
+	printf("	empty environment. (It does not operate on Windows.)\n");
 	printf("\n");
 	printf("::sys <urlencode VAR STRING>\n");
 	printf("\n");

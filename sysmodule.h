@@ -42,6 +42,10 @@ extern void GetLibPath();
 extern const char*	tmppath;
 extern void GetTmpPath();
 
+// network options (--net-allow, --net-ca-cert)
+extern void SetNetAllow(const char* spec);
+extern void SetNetCaCert(const char* path);
+
 extern int sysmodule(Context* cx, Node* goalscar, Node* goalscdr,
 					Node* goals, List* module, int& r);
 

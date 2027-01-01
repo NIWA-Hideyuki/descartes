@@ -597,10 +597,10 @@ For security, the following restrictions apply.
 
 - Only https:// URLs are allowed. TLS certificates are always verified and cannot be disabled.
 - Redirects are not followed (a 3xx status and its headers are returned as-is).
-- Hosts that may be accessed must be listed in the DESCARTES_NET_ALLOW environment variable, comma separated: host, *.domain, host:port or *. The default port is 443 only when the port is omitted. If the variable is unset or empty, all network access is denied.
+- Hosts that may be accessed must be listed with the --net-allow option (repeatable, comma separated): host, *.domain, host:port or *. The default port is 443 only when the port is omitted. If --net-allow is not given, or its list is empty, all network access is denied. The option is given on the descartes command line only and cannot be changed from a program.
 - Limits: request body 4MiB, response body 8MiB, response headers 256KiB, request headers 64 entries / 16KiB.
 - Control headers such as Host, Content-Length and Transfer-Encoding cannot be specified.
-- The transfer is performed by the system curl command (/usr/bin/curl etc.) without a shell. Authentication headers are never passed in process arguments or written to files.
+- The transfer is performed by the system curl command (/usr/bin/curl etc.) without a shell and with an empty environment, so curl configuration and proxy/CA environment variables have no effect. --net-ca-cert FILE uses FILE as the trusted CA bundle (default: curl's built-in CA store). Authentication headers are never passed in process arguments or written to files.
 - Binary responses containing NUL bytes are not supported.
 
 On failure the predicate is false and the reason is printed to standard error. Not supported on Windows.
@@ -608,7 +608,7 @@ On failure the predicate is false and the reason is printed to standard error. N
 Example:
 
 ```
-$ DESCARTES_NET_ALLOW=api.github.com descartes program.car
+$ descartes --net-allow api.github.com program.car
 ```
 
 ```

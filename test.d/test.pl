@@ -253,6 +253,12 @@
 <test30 http>
 	::sys<writenl test30 http OK>;
 
+<test31 http>
+	::sys <http GET "https://example.com/" () "" #s #h #b> <!>
+	::sys<writenl test31 http "*NG*">;
+<test31 http>
+	::sys<writenl test31 http OK>;
+
 ?<test1 append>
  <test2 append>
  <test3 reverse>
@@ -282,6 +288,7 @@
  <test28 http>
  <test29 http>
  <test30 http>
+ <test31 http>
 ;
 
 
