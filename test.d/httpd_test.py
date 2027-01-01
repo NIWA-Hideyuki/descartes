@@ -15,7 +15,10 @@ import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DESCARTES = os.environ.get("DESCARTES_BIN", os.path.join(HERE, "..", "descartes"))
+_default_descartes = os.path.join(HERE, "..", "descartes")
+if os.name == "nt" and os.path.exists(_default_descartes + ".exe"):
+    _default_descartes += ".exe"
+DESCARTES = os.environ.get("DESCARTES_BIN", _default_descartes)
 failures = 0
 checks = 0
 
@@ -58,7 +61,10 @@ def start(prog):
 
 def stop(p):
     if p.poll() is None:
-        p.send_signal(signal.SIGINT)
+        if os.name == "nt":
+            p.terminate()
+        else:
+            p.send_signal(signal.SIGINT)
         try:
             p.wait(timeout=5)
         except subprocess.TimeoutExpired:
@@ -232,7 +238,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         port = free_port()
         prog = os.path.join(tmp, "server.car")
-        with open(prog, "w") as f:
+        with open(prog, "w", newline="\n") as f:
             f.write(HANDLER % port)
 
         srv = start(prog)
@@ -365,12 +371,13 @@ def main():
                 s.close()
         finally:
             stop(srv)
-        check("SIGINT exit 0", srv.returncode == 0, srv.returncode)
+        if os.name != "nt":
+            check("SIGINT exit 0", srv.returncode == 0, srv.returncode)
 
         # MAX-REQUESTS=1 (empty connection does not count)
         port2 = free_port()
         prog2 = os.path.join(tmp, "one.car")
-        with open(prog2, "w") as f:
+        with open(prog2, "w", newline="\n") as f:
             f.write("<one #req #res> <is #res (200 () \"one\")>;\n? ::sys <httpd %d 1 one>;\n" % port2)
         srv2 = start(prog2)
         try:
@@ -389,7 +396,7 @@ def main():
         # options: bind, max-body, max-headers, max-header-bytes, timeout
         port3 = free_port()
         prog3 = os.path.join(tmp, "opts.car")
-        with open(prog3, "w") as f:
+        with open(prog3, "w", newline="\n") as f:
             f.write('''<h #req #res> <is #res (200 () "ok")>;
 ? ::sys <httpd %d 0 h (("bind" "127.0.0.1") ("backlog" 8) ("max-body" 8) ("max-headers" 3) ("max-header-bytes" 1024) ("timeout" 1))>;
 ''' % port3)
@@ -432,12 +439,13 @@ def main():
                 s.close()
         finally:
             stop(srv3)
-        check("options server SIGINT 0", srv3.returncode == 0, srv3.returncode)
+        if os.name != "nt":
+            check("options server SIGINT 0", srv3.returncode == 0, srv3.returncode)
 
         # IPv6 bind (skipped if ::1 is unavailable)
         port4 = free_port()
         prog4 = os.path.join(tmp, "v6.car")
-        with open(prog4, "w") as f:
+        with open(prog4, "w", newline="\n") as f:
             f.write('''<h #req #res> <is #res (200 () "v6")>;
 ? ::sys <httpd %d 0 h (("bind" "::1"))>;
 ''' % port4)
@@ -462,53 +470,54 @@ def main():
         finally:
             stop(srv4)
 
-        # workers + access-log + SIGTERM graceful shutdown
-        port6 = free_port()
-        logpath = os.path.join(tmp, "access.log")
-        prog6 = os.path.join(tmp, "workers.car")
-        with open(prog6, "w") as f:
-            f.write('<slow #req #res> ::sys <sleep 1> <is #res (200 () "done")>;\n'
-                    '? ::sys <httpd %d 0 slow (("bind" "127.0.0.1") ("workers" 2) '
-                    '("access-log" "%s"))>;\n' % (port6, logpath))
-        srv6 = start(prog6)
-        try:
-            check("workers server starts", wait_port(port6))
-            results = []
+        if os.name != "nt":
+            # workers + access-log + SIGTERM graceful shutdown
+            port6 = free_port()
+            logpath = os.path.join(tmp, "access.log")
+            prog6 = os.path.join(tmp, "workers.car")
+            with open(prog6, "w", newline="\n") as f:
+                f.write('<slow #req #res> ::sys <sleep 1> <is #res (200 () "done")>;\n'
+                        '? ::sys <httpd %d 0 slow (("bind" "127.0.0.1") ("workers" 2) '
+                        '("access-log" "%s"))>;\n' % (port6, logpath))
+            srv6 = start(prog6)
+            try:
+                check("workers server starts", wait_port(port6))
+                results = []
 
-            def do_slow():
-                t = time.time()
-                out = raw(port6, b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
-                results.append((time.time() - t, out.startswith(b"HTTP/1.1 200 ")))
+                def do_slow():
+                    t = time.time()
+                    out = raw(port6, b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+                    results.append((time.time() - t, out.startswith(b"HTTP/1.1 200 ")))
 
-            t0 = time.time()
-            ths = [threading.Thread(target=do_slow) for _ in range(2)]
-            for th in ths:
-                th.start()
-            for th in ths:
-                th.join()
-            elapsed = time.time() - t0
-            check("workers parallel", elapsed < 1.8 and len(results) == 2
-                  and all(ok for _, ok in results), (round(elapsed, 2), results))
-            srv6.send_signal(signal.SIGTERM)
-            srv6.wait(timeout=5)
-            check("SIGTERM graceful", srv6.returncode == 0 and port_closed(port6), srv6.returncode)
-            lines = open(logpath).read().splitlines() if os.path.exists(logpath) else []
-            check("access log lines", len(lines) == 2
-                  and all('"GET /slow HTTP/1.1" 200 4 ' in ln for ln in lines), lines)
-        finally:
-            stop(srv6)
+                t0 = time.time()
+                ths = [threading.Thread(target=do_slow) for _ in range(2)]
+                for th in ths:
+                    th.start()
+                for th in ths:
+                    th.join()
+                elapsed = time.time() - t0
+                check("workers parallel", elapsed < 1.8 and len(results) == 2
+                      and all(ok for _, ok in results), (round(elapsed, 2), results))
+                srv6.send_signal(signal.SIGTERM)
+                srv6.wait(timeout=5)
+                check("SIGTERM graceful", srv6.returncode == 0 and port_closed(port6), srv6.returncode)
+                lines = open(logpath).read().splitlines() if os.path.exists(logpath) else []
+                check("access log lines", len(lines) == 2
+                      and all('"GET /slow HTTP/1.1" 200 4 ' in ln for ln in lines), lines)
+            finally:
+                stop(srv6)
 
         # staticfile predicate
         webroot = os.path.join(tmp, "webroot")
         os.makedirs(os.path.join(webroot, "sub"))
-        with open(os.path.join(webroot, "index.html"), "w") as f:
+        with open(os.path.join(webroot, "index.html"), "w", newline="\n") as f:
             f.write("<h1>hi</h1>")
-        with open(os.path.join(webroot, "sub", "style.css"), "w") as f:
+        with open(os.path.join(webroot, "sub", "style.css"), "w", newline="\n") as f:
             f.write("body{}")
         with open(os.path.join(webroot, "bin.dat"), "wb") as f:
             f.write(b"ab\x00cd")
         outside = os.path.join(tmp, "outside.txt")
-        with open(outside, "w") as f:
+        with open(outside, "w", newline="\n") as f:
             f.write("secret")
         try:
             os.symlink(outside, os.path.join(webroot, "link.txt"))
@@ -516,7 +525,7 @@ def main():
             pass
         port7 = free_port()
         prog7 = os.path.join(tmp, "static.car")
-        with open(prog7, "w") as f:
+        with open(prog7, "w", newline="\n") as f:
             f.write('<sf #req #res>\n'
                     '    ::sys <jsonpath #path #req ("path")>\n'
                     '    ::sys <staticfile #res "%s" #path>;\n'
@@ -557,7 +566,7 @@ def main():
             if r.returncode == 0:
                 port8 = free_port()
                 prog8 = os.path.join(tmp, "tls.car")
-                with open(prog8, "w") as f:
+                with open(prog8, "w", newline="\n") as f:
                     f.write('<h #req #res>\n'
                             '    ::sys <jsonpath #path #req ("path")>\n'
                             '    <is #res (200 ("Content-Type: text/plain") "tls-hello")>;\n'
@@ -596,7 +605,7 @@ def main():
 
         # invalid option is rejected
         prog5 = os.path.join(tmp, "badopt.car")
-        with open(prog5, "w") as f:
+        with open(prog5, "w", newline="\n") as f:
             f.write('<h #r #s> <is #s (200 () "ok")>;\n? ::sys <httpd %d 0 h (("bogus" 1))>;\n' % free_port())
         r = subprocess.run([DESCARTES, prog5], cwd=HERE, capture_output=True,
                            text=True, timeout=10)

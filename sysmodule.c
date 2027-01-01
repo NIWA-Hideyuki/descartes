@@ -3288,8 +3288,9 @@ int DoHttp(Context* cx, Node* goalscar, List* module)
 #else
 int DoHttp(Context* cx, Node* goalscar, List* module)
 {
-	syserr("http: this predicate is not supported on Windows.\n");
-	return 0;
+	(void)cx; (void)goalscar; (void)module;
+	fprintf(stderr, "http: this predicate is not supported on Windows.\n");
+	return -1;
 }
 #endif
 
