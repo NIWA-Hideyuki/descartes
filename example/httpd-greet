@@ -1,0 +1,32 @@
+/*
+ * Small form-handling HTTP server example.
+ *
+ *   $ descartes example/httpd-greet
+ *   open http://127.0.0.1:8081/  in a browser, or:
+ *   $ curl 'http://127.0.0.1:8081/greet?name=descartes%20taro'
+ *
+ * Parses ?name=VALUE with <split> and <urldecode>, and builds HTML
+ * with <concat>. Press Ctrl-C to stop. See docj/sysmodule.md for the
+ * <httpd> request/response format.
+ */
+
+<greet #req #res>
+    ::sys <jsonpath #path #req ("path")>
+    ::sys <jsonpath #query #req ("query")>
+    (
+      <is #path "/">
+      <is #res (200 ("Content-Type: text/html; charset=utf-8")
+          "<!doctype html><title>descartes</title><form action='/greet'>Name: <input name='name'><button>Go</button></form>")>
+    |
+      <is #path "/greet">
+      ::sys <split #parts #query "=">
+      ::sys <car #key #parts>
+      ::sys <cadr #raw #parts>
+      ::sys <urldecode #name #raw>
+      ::sys <concat #html ("<!doctype html><title>hello</title><p>Hello, " #name "!</p>")>
+      <is #res (200 ("Content-Type: text/html; charset=utf-8") #html)>
+    |
+      <is #res (404 ("Content-Type: text/plain; charset=utf-8") "Not Found")>
+    );
+
+? ::sys <httpd 8081 0 greet>;
