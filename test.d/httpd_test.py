@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import os
+import random
 import shutil
 import signal
 import socket
@@ -19,6 +20,57 @@ _default_descartes = os.path.join(HERE, "..", "descartes")
 if os.name == "nt" and os.path.exists(_default_descartes + ".exe"):
     _default_descartes += ".exe"
 DESCARTES = os.environ.get("DESCARTES_BIN", _default_descartes)
+
+TEST_CERT = """-----BEGIN CERTIFICATE-----
+MIIDJzCCAg+gAwIBAgIUQp7A87WbjC3N7TsnuRn0BFx+4R4wDQYJKoZIhvcNAQEL
+BQAwFDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI3MDEwMTA4MDQ1MloYDzIxMjYx
+MjA4MDgwNDUyWjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwggEiMA0GCSqGSIb3DQEB
+AQUAA4IBDwAwggEKAoIBAQDPp/CQEAHVGYBp8VskTt1+RNROYoW5BQmvkjCeru+5
+zv5brDgs5CFqgOleD+A+6b5hbJHpGEM3VviC0NGxUgJjyFLME0CEgbRTSivWkC2+
+AVbZE0DHpxo1wx5lILipSGXFRhQpBhenxSa3vWurF1MMth93jH5ALONByoR/nAB8
+xwNjJDAyTf/klb7yPl+UbXTi6SIFm2e5cL4qd/RWd5dMIFPs4GLB457zgvh2J2/s
+8Tb+JqoQCRQmJq9A46od1QfrnItxkwLuYeaSsvN1HmBlmKsgb8PBCwz0vSu4NHwm
+56TMA+8TbdA5JL61soJyFczfsLXE+vMOHaspuNk7w9sZAgMBAAGjbzBtMB0GA1Ud
+DgQWBBSLh9loIH3GoIb1L1to3y/3UgzTETAfBgNVHSMEGDAWgBSLh9loIH3GoIb1
+L1to3y/3UgzTETAPBgNVHRMBAf8EBTADAQH/MBoGA1UdEQQTMBGCCWxvY2FsaG9z
+dIcEfwAAATANBgkqhkiG9w0BAQsFAAOCAQEAPGfXhoh5MfmbKM9OB+pBSs9Bcdmv
+rnT5WSZMEJQKbaZHmfOYVVl4vlDruaTjnmetrhTo6fPXHhWzNjG4DgBI0cdkWKM3
+Ny0xprs6Yr+0wdn/1Jbo7rlDkr28X5s8Ux2YHQRKF8iGwfzvMrIASc/uO3ywfxZG
+j2XnBWIrTmlNHoDpBlsgKIOCSeITKjLODPsZ7RNFnmR2HqqnYlDE87CiQgzxxasK
+0SD+Ro1gTb4JX1MYmnixE98eTEnkPI5BMOSJqfjDEIHnme8U0NRahlrClRpw7L/U
+eIN8kITJPIR6xb0Wz45GYyvAeFm3hQHn32FjvitViVNepwKmtar9VqfdLw==
+-----END CERTIFICATE-----
+"""
+
+TEST_KEY = """-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDPp/CQEAHVGYBp
+8VskTt1+RNROYoW5BQmvkjCeru+5zv5brDgs5CFqgOleD+A+6b5hbJHpGEM3VviC
+0NGxUgJjyFLME0CEgbRTSivWkC2+AVbZE0DHpxo1wx5lILipSGXFRhQpBhenxSa3
+vWurF1MMth93jH5ALONByoR/nAB8xwNjJDAyTf/klb7yPl+UbXTi6SIFm2e5cL4q
+d/RWd5dMIFPs4GLB457zgvh2J2/s8Tb+JqoQCRQmJq9A46od1QfrnItxkwLuYeaS
+svN1HmBlmKsgb8PBCwz0vSu4NHwm56TMA+8TbdA5JL61soJyFczfsLXE+vMOHasp
+uNk7w9sZAgMBAAECggEAAjXf0Q7EkDnHZMlPjq9CuxR9PJDeqsmnkN2B5DyJO319
+NmlaxzqN8wHoigpp+Q14q/WRh41NMN59gnn503UDpr+EBx1Y2Vg+nMjcNtpdzEkc
+HS8v6DgqhqI7NXkf0hh90dflQMsKbywhdYEAD4gN56OcKeP+V41KxYFj/+4/kJRy
+Um3BWuf+sn2fixQ7eTVG8qd/25Yie61Vc/Tc5ADv4qTjrOtADaFImUWBlAWHczmo
+RQqrA63knGRXz3Uc3HomENdRhSeCp9769s23n7d5wPSLwBLNR2siABzE66ChM3dN
+iLtPZwOwzV86IkS1As7nl+se53Blcn8Gy9KaPCIY4QKBgQD8UIpHHRXXgL+aw714
+sw1Sn5EEiT+Y7VvtGUDFFU/jhwX7r1lnY+DHf4N2RGa9C7wtXPqXUVm0WryIbDez
+BJDAOcC2tixHpDMV1RpOr/EUjmeqNe/79A0sGFhVXWG3HTNnbuaq/Zs5PvZDLtqd
+pwk8SoH3X/5fHsv1YpfisnploQKBgQDSsGlGpOSi9a1N/JZxBDyHBMBIBYMvPSwG
+ZjA4+2eAjKDDjfbqKgI1DatwNAHAr1pgqd1LRErQBoMTl70kJ+VEiJKJMbwHEIUz
+/ZwoBz0tl4F5yQp0GVoD0MgWeRQ+PKoCurNB2yqucI+iA2SFJhYBEyePuQw3IjLS
+9ehK5XSSeQKBgHqTLfoKOTguRecLvJpMceZ3ul23x3ulpAj1Qa/9AIiKae+xaf9+
+WA7S9ayY4kho0QxApUSpsqiZhAnKeOyxBRk9dU/OBIjxThgHJPahJr9Txyy7c1C1
+aUjIsvEVoojw2K4hBFKBTc1rtvtAYdhA842krKreqZbQQUl+kkcBadDBAoGBAMN+
+IREFq4hxwW7dcpJHRgpaJDgvtTu93P3LD++vhqhG1Fzfez5n4Eht+KdR+lZZ3thW
+hRlzsp83i6RAZaYIxrlCqAVY+ojrkU1egui5XtDRBbiFDIgRhe6IaUBA9MGS9IU3
+y2DOBdp6YywHTdwmLMCuj0TShT0bJGGO/w2PvwyxAoGAe60UvHBVTO+pBiE6p4IH
+L+gUCXiZOKhzI9NBPQVf3J4iMrIi5wYSdxuzGRVo6wbmTqTzuzkxMw8QZ9vxSIS5
+aQgvm/Pq+CWEAAGkkNJh+i9lRaDUC50AEnRRKZnkjTQ4lk8zle07UNsPvyyl5HqB
+NEh4drsAq209Yb78Hrbila4=
+-----END PRIVATE KEY-----
+"""
 failures = 0
 checks = 0
 
@@ -55,8 +107,11 @@ def wait_port(port, timeout=10, host="127.0.0.1"):
 
 
 def start(prog):
+    kwargs = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     return subprocess.Popen([DESCARTES, prog], cwd=HERE, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE)
+                            stderr=subprocess.PIPE, **kwargs)
 
 
 def stop(p):
@@ -369,6 +424,19 @@ def main():
                 check("ws closes", s.recv(100) == b"")
             finally:
                 s.close()
+
+            # small fuzz: malformed requests must not kill the server
+            random.seed(1234)
+            for _ in range(20):
+                n = random.randint(0, 120)
+                data = bytes(random.randrange(256) for _ in range(n)) + b"\r\n\r\n"
+                try:
+                    raw(port, data, timeout=4)
+                except Exception:
+                    pass
+            out = raw(port, b"GET /hello HTTP/1.1\r\nHost: x\r\n\r\n")
+            check("server alive after fuzz",
+                  out.startswith(b"HTTP/1.1 200 ") and out.endswith(b"hello"), out[:80])
         finally:
             stop(srv)
         if os.name != "nt":
@@ -438,8 +506,19 @@ def main():
             finally:
                 s.close()
         finally:
+            pass
+        if os.name == "nt":
+            try:
+                os.kill(srv3.pid, signal.CTRL_BREAK_EVENT)
+                srv3.wait(timeout=5)
+                check("Windows CTRL_BREAK graceful",
+                      srv3.returncode == 0 and port_closed(port3), srv3.returncode)
+            except OSError as e:
+                print("httpd_test: CTRL_BREAK test skipped (%s)" % e)
+            finally:
+                stop(srv3)
+        else:
             stop(srv3)
-        if os.name != "nt":
             check("options server SIGINT 0", srv3.returncode == 0, srv3.returncode)
 
         # IPv6 bind (skipped if ::1 is unavailable)
@@ -470,15 +549,38 @@ def main():
         finally:
             stop(srv4)
 
+        # access-log (cross-platform)
+        port9 = free_port()
+        logpath9 = os.path.join(tmp, "access9.log")
+        prog9 = os.path.join(tmp, "access9.car")
+        with open(prog9, "w", newline="\n") as f:
+            f.write('<lg #req #res> <is #res (200 () "log")>;\n'
+                    '? ::sys <httpd %d 0 lg (("bind" "127.0.0.1") ("access-log" "%s"))>;\n'
+                    % (port9, logpath9))
+        srv9 = start(prog9)
+        try:
+            check("access-log server starts", wait_port(port9))
+            out = raw(port9, b"GET /a HTTP/1.1\r\nHost: x\r\n\r\n")
+            check("access-log request", out.startswith(b"HTTP/1.1 200 ")
+                  and out.endswith(b"log"), out[:80])
+            raw(port9, b"GET /b HTTP/1.1\r\nHost: x\r\n\r\n")
+        finally:
+            stop(srv9)
+        lines = []
+        if os.path.exists(logpath9):
+            lines = open(logpath9, "rb").read().decode("latin1").splitlines()
+        check("access log lines", len(lines) == 2
+              and '"GET /a HTTP/1.1" 200 3 ' in lines[0]
+              and '"GET /b HTTP/1.1" 200 3 ' in lines[1], lines)
+
         if os.name != "nt":
-            # workers + access-log + SIGTERM graceful shutdown
+            # workers + SIGTERM graceful shutdown
             port6 = free_port()
-            logpath = os.path.join(tmp, "access.log")
             prog6 = os.path.join(tmp, "workers.car")
             with open(prog6, "w", newline="\n") as f:
                 f.write('<slow #req #res> ::sys <sleep 1> <is #res (200 () "done")>;\n'
-                        '? ::sys <httpd %d 0 slow (("bind" "127.0.0.1") ("workers" 2) '
-                        '("access-log" "%s"))>;\n' % (port6, logpath))
+                        '? ::sys <httpd %d 0 slow (("bind" "127.0.0.1") ("workers" 2))>;\n'
+                        % port6)
             srv6 = start(prog6)
             try:
                 check("workers server starts", wait_port(port6))
@@ -501,9 +603,6 @@ def main():
                 srv6.send_signal(signal.SIGTERM)
                 srv6.wait(timeout=5)
                 check("SIGTERM graceful", srv6.returncode == 0 and port_closed(port6), srv6.returncode)
-                lines = open(logpath).read().splitlines() if os.path.exists(logpath) else []
-                check("access log lines", len(lines) == 2
-                      and all('"GET /slow HTTP/1.1" 200 4 ' in ln for ln in lines), lines)
             finally:
                 stop(srv6)
 
@@ -551,57 +650,74 @@ def main():
                 check("static symlink escape", out.startswith(b"HTTP/1.1 403 "), out[:80])
             out = raw(port7, b"GET /bin.dat HTTP/1.1\r\nHost: x\r\n\r\n")
             check("static binary rejected", out.startswith(b"HTTP/1.1 415 "), out[:80])
+            if os.name == "nt" and not os.path.islink(os.path.join(webroot, "link.txt")):
+                odir = os.path.join(tmp, "outside_dir")
+                os.makedirs(odir)
+                with open(os.path.join(odir, "secret.txt"), "w", newline="\n") as f:
+                    f.write("secret")
+                junc = os.path.join(webroot, "jdir")
+                rj = subprocess.run(["cmd", "/c", "mklink", "/J", junc, odir],
+                                    capture_output=True)
+                if rj.returncode == 0:
+                    out = raw(port7, b"GET /jdir/secret.txt HTTP/1.1\r\nHost: x\r\n\r\n")
+                    check("static junction escape", out.startswith(b"HTTP/1.1 403 "), out[:80])
+                else:
+                    print("httpd_test: junction creation failed, skipping (%r)" % rj.stderr[:80])
         finally:
             stop(srv7)
 
-        # TLS server (skipped when openssl CLI is unavailable)
-        if shutil.which("openssl"):
-            cert = os.path.join(tmp, "cert.pem")
-            key = os.path.join(tmp, "key.pem")
-            r = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
-                                "-nodes", "-keyout", key, "-out", cert, "-days", "1",
-                                "-subj", "/CN=localhost", "-addext",
-                                "subjectAltName=DNS:localhost"],
-                               capture_output=True, timeout=60)
-            if r.returncode == 0:
-                port8 = free_port()
-                prog8 = os.path.join(tmp, "tls.car")
-                with open(prog8, "w", newline="\n") as f:
-                    f.write('<h #req #res>\n'
-                            '    ::sys <jsonpath #path #req ("path")>\n'
-                            '    <is #res (200 ("Content-Type: text/plain") "tls-hello")>;\n'
-                            '? ::sys <httpd %d 0 h (("bind" "127.0.0.1") ("tls-cert" "%s") '
-                            '("tls-key" "%s"))>;\n' % (port8, cert, key))
-                srv8 = start(prog8)
-                try:
-                    time.sleep(0.5)
-                    if srv8.poll() is not None:
-                        err = srv8.stderr.read().decode("latin1", "replace")
-                        print("httpd_test: TLS unavailable, skipping (%s)" % err.strip()[:80])
-                    else:
-                        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-                        ctx.check_hostname = False
-                        ctx.verify_mode = ssl.CERT_NONE
-                        try:
-                            rs = socket.create_connection(("127.0.0.1", port8), timeout=5)
-                            ss = ctx.wrap_socket(rs, server_hostname="localhost")
-                            ss.sendall(b"GET /hello HTTP/1.1\r\nHost: localhost\r\n"
-                                       b"Connection: close\r\n\r\n")
-                            out = b""
-                            while True:
-                                b = ss.recv(4096)
-                                if not b:
-                                    break
-                                out += b
-                            ss.close()
-                            check("TLS request", out.startswith(b"HTTP/1.1 200 ")
-                                  and out.endswith(b"tls-hello"), out[:100])
-                        except OSError as e:
-                            print("httpd_test: TLS skipped (%s)" % e)
-                finally:
-                    stop(srv8)
-        else:
-            print("httpd_test: openssl not found, skipping TLS test")
+        # TLS server (uses the embedded test certificate; skipped when libssl is unavailable)
+        cert = os.path.join(tmp, "cert.pem")
+        key = os.path.join(tmp, "key.pem")
+        with open(cert, "w", newline="\n") as f:
+            f.write(TEST_CERT)
+        with open(key, "w", newline="\n") as f:
+            f.write(TEST_KEY)
+        port8 = free_port()
+        prog8 = os.path.join(tmp, "tls.car")
+        with open(prog8, "w", newline="\n") as f:
+            f.write('<h #req #res>\n'
+                    '    ::sys <jsonpath #path #req ("path")>\n'
+                    '    <is #res (200 ("Content-Type: text/plain") "tls-hello")>;\n'
+                    '? ::sys <httpd %d 0 h (("bind" "127.0.0.1") ("tls-cert" "%s") '
+                    '("tls-key" "%s"))>;\n' % (port8, cert, key))
+        srv8 = start(prog8)
+        try:
+            time.sleep(0.5)
+            if srv8.poll() is not None:
+                err = srv8.stderr.read().decode("latin1", "replace")
+                print("httpd_test: TLS unavailable, skipping (%s)" % err.strip()[:80])
+            else:
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+                out = b""
+                last_err = None
+                for _ in range(20):
+                    try:
+                        rs = socket.create_connection(("127.0.0.1", port8), timeout=5)
+                        ss = ctx.wrap_socket(rs, server_hostname="localhost")
+                        ss.sendall(b"GET /hello HTTP/1.1\r\nHost: localhost\r\n"
+                                   b"Connection: close\r\n\r\n")
+                        out = b""
+                        while True:
+                            b = ss.recv(4096)
+                            if not b:
+                                break
+                            out += b
+                        ss.close()
+                        last_err = None
+                        break
+                    except OSError as e:
+                        last_err = e
+                        time.sleep(0.1)
+                if last_err is not None:
+                    check("TLS request", False, repr(last_err))
+                else:
+                    check("TLS request", out.startswith(b"HTTP/1.1 200 ")
+                          and out.endswith(b"tls-hello"), out[:100])
+        finally:
+            stop(srv8)
 
         # invalid option is rejected
         prog5 = os.path.join(tmp, "badopt.car")

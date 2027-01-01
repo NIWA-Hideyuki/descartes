@@ -3403,13 +3403,40 @@ static int HttpdPollIn(HttpdFd fd, int timeout_ms)
     }
     return r;
 }
+static void* GWinCryptoLib = NULL;
 static void* HttpdDlOpen(const char* name)
 {
     (void)name;
+    char exe[4096];
+    DWORD n = GetModuleFileNameA(NULL, exe, (DWORD)sizeof(exe));
+    std::string dir;
+    if (n > 0 && n < sizeof(exe)) {
+        std::string path(exe, n);
+        size_t slash = path.find_last_of("\\/");
+        if (slash != std::string::npos) {
+            dir = path.substr(0, slash + 1);
+        }
+    }
+    const char* crypto_names[] = {"libcrypto-3-x64.dll", "libcrypto-3.dll",
+                                  "libcrypto.dll", "libeay32.dll", NULL};
+    for (int i = 0; crypto_names[i] != NULL && GWinCryptoLib == NULL; i++) {
+        std::string full = dir + crypto_names[i];
+        HMODULE h = LoadLibraryA(full.c_str());
+        if (h == NULL) {
+            h = LoadLibraryA(crypto_names[i]);
+        }
+        if (h != NULL) {
+            GWinCryptoLib = (void*)h;
+        }
+    }
     const char* names[] = {"libssl-3-x64.dll", "libssl-3.dll", "libssl.dll",
                            "ssleay32.dll", NULL};
     for (int i = 0; names[i] != NULL; i++) {
-        HMODULE h = LoadLibraryA(names[i]);
+        std::string full = dir + names[i];
+        HMODULE h = LoadLibraryA(full.c_str());
+        if (h == NULL) {
+            h = LoadLibraryA(names[i]);
+        }
         if (h != NULL) {
             return (void*)h;
         }
@@ -3419,6 +3446,9 @@ static void* HttpdDlOpen(const char* name)
 static void* HttpdDlSym(void* h, const char* name)
 {
     FARPROC fp = GetProcAddress((HMODULE)h, name);
+    if (fp == NULL && GWinCryptoLib != NULL) {
+        fp = GetProcAddress((HMODULE)GWinCryptoLib, name);
+    }
     void* out = NULL;
     memcpy(&out, &fp, sizeof(fp) < sizeof(out) ? sizeof(fp) : sizeof(out));
     return out;
@@ -3942,8 +3972,29 @@ static void HttpdLogAccess(const HttpdConfig& cfg, const std::string& remote,
 #else
     localtime_r(&now, &tmv);
 #endif
-    char ts[64];
+    char ts[80];
+#ifdef __MINGW32__
+    strftime(ts, sizeof(ts), "%d/%b/%Y:%H:%M:%S", &tmv);
+    TIME_ZONE_INFORMATION tzi;
+    DWORD tzid = GetTimeZoneInformation(&tzi);
+    LONG bias = tzi.Bias;
+    if (tzid == TIME_ZONE_ID_DAYLIGHT) {
+        bias += tzi.DaylightBias;
+    } else if (tzid == TIME_ZONE_ID_STANDARD) {
+        bias += tzi.StandardBias;
+    }
+    int off = -(int)bias;
+    char tzbuf[16];
+    if (off >= 0) {
+        snprintf(tzbuf, sizeof(tzbuf), "+%02d%02d", off / 60, off % 60);
+    } else {
+        snprintf(tzbuf, sizeof(tzbuf), "-%02d%02d", (-off) / 60, (-off) % 60);
+    }
+    size_t tslen = strlen(ts);
+    snprintf(ts + tslen, sizeof(ts) - tslen, " %s", tzbuf);
+#else
     strftime(ts, sizeof(ts), "%d/%b/%Y:%H:%M:%S %z", &tmv);
+#endif
     char line[2048];
     const char* m = method.empty() ? "-" : method.c_str();
     const char* t = target.empty() ? "-" : target.c_str();
@@ -5498,13 +5549,22 @@ int DoHttpd(Context* cx, Node* goalscar, List* module)
 #ifdef __MINGW32__
     void (*old_int)(int) = SIG_DFL;
     void (*old_term)(int) = SIG_DFL;
+#ifdef SIGBREAK
+    void (*old_break)(int) = SIG_DFL;
+#endif
     HttpdStopFlag = 0;
     old_int = signal(SIGINT, HttpdHandleSignal);
     old_term = signal(SIGTERM, HttpdHandleSignal);
+#ifdef SIGBREAK
+    old_break = signal(SIGBREAK, HttpdHandleSignal);
+#endif
     HttpdWorkerLoop(lfd, cx, module, handler, cfg, maxreq);
     HttpdCloseFd(lfd);
     signal(SIGINT, old_int);
     signal(SIGTERM, old_term);
+#ifdef SIGBREAK
+    signal(SIGBREAK, old_break);
+#endif
     if (cfg.tls_ctx != NULL) {
         GTls.SSL_CTX_free(cfg.tls_ctx);
     }

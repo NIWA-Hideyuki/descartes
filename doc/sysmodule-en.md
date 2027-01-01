@@ -624,7 +624,7 @@ OPTIONS (optional) is a list of (key value) pairs; `()` uses all defaults.
 - "tls-cert": PEM server certificate file; enables TLS when given (requires "tls-key")
 - "tls-key": PEM private key file
 
-TLS uses libssl.so.3 or libssl.so (on Windows libssl-3-x64.dll etc.) loaded at run time with dlopen/LoadLibrary (no OpenSSL headers or link flags are needed at build time). If the library is missing or the certificate/key cannot be loaded, it is a usage error. A TLS listener does not accept plain HTTP connections.
+TLS uses libssl.so.3 or libssl.so (on Windows libssl-3-x64.dll / libssl-3.dll together with libcrypto-3-x64.dll / libcrypto-3.dll, placed next to the exe or on the DLL search path) loaded at run time with dlopen/LoadLibrary (no OpenSSL headers or link flags are needed at build time). If the library is missing or the certificate/key cannot be loaded, it is a usage error. A TLS listener does not accept plain HTTP connections.
 
 HANDLER is an atom naming a predicate. For each request the server calls `<HANDLER REQUEST RESPONSE>`. The handler must unify RESPONSE with `(STATUS HEADERS BODY)`:
 
@@ -662,7 +662,7 @@ Limits and behaviour:
 - If the handler fails, returns an invalid response, or raises syserr inside the handler (e.g. an argument usage error), 500 Internal Server Error is sent and the reason is printed to standard error; the server keeps running
 - HTTPS is not supported unless tls-cert/tls-key are given; terminate TLS with nginx/Caddy in front or enable TLS with those options
 - SIGINT and SIGTERM perform a graceful shutdown: stop accepting new connections, finish the current handler and response, close idle keep-alive connections, then return true (a running handler is waited for)
-- Works on Windows too (built with mingw-w64 via Makefile.mingw64, using Winsock2). On Windows only workers=1 is supported (workers > 1 is a usage error) and SIGINT/SIGTERM are handled through the C runtime signal().
+- Works on Windows too (built with mingw-w64 via Makefile.mingw64, using Winsock2). On Windows only workers=1 is supported (workers > 1 is a usage error) and SIGINT/SIGTERM/SIGBREAK (console Ctrl-C / Ctrl-Break) are handled through the C runtime signal().
 
 Example:
 
