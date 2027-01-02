@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _default_descartes = os.path.join(HERE, "..", "descartes")
@@ -365,6 +366,96 @@ def main():
             st, nd, _ = show_count(d)
             st, nc, _ = show_count(c)
             check("sessions do not share state", nd == 2 and nc == 0, (nd, nc))
+
+            # --- security headers
+            st, h0, _ = c.get()
+            check("page has nosniff and X-Frame-Options",
+                  h0.get("x-content-type-options") == ["nosniff"]
+                  and h0.get("x-frame-options") == ["SAMEORIGIN"], h0)
+            st, hcss, _ = c.get("/webui.css")
+            check("assets have nosniff",
+                  hcss.get("x-content-type-options") == ["nosniff"], hcss)
+            st, h400, _ = http(port, "POST", "/event", body="a=b")
+            check("error responses have nosniff",
+                  st == 400 and h400.get("x-content-type-options") == ["nosniff"], h400)
+
+            # --- the session id from the cookie is never reflected
+            xsid = "".join(["<scri", "pt>alert(3)</scri", "pt>"])
+            st, _, t = http(port, "GET", "/", cookie=xsid)
+            check("session id is not reflected", st == 200 and "alert(3)" not in t, st)
+
+            # --- attribute / textarea escaping
+            c.post("name=" + urllib.parse.quote('x" onmouseover="alert(1)')
+                   + "&note=" + urllib.parse.quote("</textarea><script>alert(2)</script>"))
+            st, _, text = show_count(c)
+            check("quotes in values do not break out of attributes",
+                  'onmouseover="alert(1)' not in text
+                  and 'value="x&quot; onmouseover=&quot;alert(1)"' in text, text[:600])
+            check("textarea close tag is escaped",
+                  "</textarea><script>alert(2)" not in text
+                  and "&lt;/textarea&gt;&lt;script&gt;alert(2)&lt;/script&gt;" in text,
+                  text[:600])
+
+            # --- forged select value and out-of-range slider are normalised
+            c.post("color=" + urllib.parse.quote('evil"><script>alert(4)</script>')
+                   + "&size=999&name=Bob")
+            st, _, text = show_count(c)
+            check("forged select value falls back to default",
+                  "color=green " in text and "alert(4)" not in text
+                  and '<option value="green" selected>' in text, text[:600])
+            check("slider clamped to max", "size=40 " in text and 'value="40"' in text,
+                  text[:500])
+            c.post("size=-5&name=Bob")
+            st, _, text = show_count(c)
+            check("slider clamped to min", "size=10 " in text and 'value="10"' in text,
+                  text[:500])
+
+            # --- number input: long digit strings fall back to the default
+            c.post("num=" + "9" * 40)
+            st, _, text = show_count(c)
+            check("40-digit number falls back to default",
+                  st == 200 and "num=5 " in text, text[:400])
+
+            # --- malformed fields are skipped, later fields still apply
+            c.post("name=ok")
+            st, _, _ = c.post("name=%00&num=11")
+            st2, _, text = show_count(c)
+            check("malformed %00 field skipped, next field applied",
+                  st == 303 and st2 == 200 and "num=11 " in text
+                  and "name=ok end" in text, text[:500])
+            st, _, _ = c.post("name=" + "a=" * 100 + "tail&num=12")
+            st2, _, text = show_count(c)
+            check("field with too many '=' skipped, next field applied",
+                  st == 303 and st2 == 200 and "num=12 " in text
+                  and "name=ok end" in text, text[:500])
+
+            # --- large form values: correct and bounded time (regression for
+            #     quadratic decoding / split / concat / foreach)
+            bigval = "ab+cd " * 12000          # 72 KB, browser-style spaces
+            t0 = time.time()
+            st, _, _ = c.post("note=" + bigval)
+            elapsed = time.time() - t0
+            st2, _, text = show_count(c)
+            check("72KB value with spaces decodes correctly and quickly",
+                  st == 303 and st2 == 200 and "ab cd ab cd" in text
+                  and elapsed < 5.0, (st, round(elapsed, 2), len(text)))
+
+            bigplain = "x" * 80000             # no '+'
+            t0 = time.time()
+            st, _, _ = c.post("note=" + bigplain)
+            elapsed = time.time() - t0
+            st2, _, text = show_count(c)
+            check("80KB value without '+' round-trips quickly",
+                  st == 303 and st2 == 200 and bigplain in text
+                  and elapsed < 5.0, (st, round(elapsed, 2)))
+
+            t0 = time.time()
+            st, _, _ = c.post("num=" + "9" * 20000)
+            elapsed = time.time() - t0
+            st2, _, text = show_count(c)
+            check("20000-digit number is handled quickly",
+                  st == 303 and st2 == 200 and "num=5 " in text
+                  and elapsed < 5.0, (st, round(elapsed, 2)))
         finally:
             stop(srv)
 

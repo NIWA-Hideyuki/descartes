@@ -75,10 +75,10 @@ Notes:
 | `<webui_code #text>` | monospace block |
 | `<webui_input #key #label #default #val>` | text input; `#val` is the current string |
 | `<webui_textarea #key #label #default #val>` | multi-line input |
-| `<webui_number #key #label #default #val>` | integer input; `#val` is an integer (invalid/empty -> `#default`) |
+| `<webui_number #key #label #default #val>` | integer input; `#val` is an integer (invalid, empty or 19+ digits -> `#default`) |
 | `<webui_checkbox #key #label #default #val>` | checkbox; `#val` is 1 or 0 |
-| `<webui_select #key #label #options #default #val>` | select; `#options` is a list of values or `(value label)` pairs |
-| `<webui_slider #key #label #min #max #default #val>` | range input; `#val` is an integer |
+| `<webui_select #key #label #options #default #val>` | select; `#options` is a list of values or `(value label)` pairs; a posted value not in the options falls back to `#default` |
+| `<webui_slider #key #label #min #max #default #val>` | range input; `#val` is an integer clamped to min..max |
 | `<webui_button #key #label #clicked>` | submit button; `#clicked` is 1 only on the rerun caused by clicking it |
 | `<webui_table #header #rows>` | table; `#header` is a list of cells or `()`, `#rows` is a list of row lists |
 
@@ -105,13 +105,40 @@ returned by `webui_number` / `webui_slider`, or convert with `#val = #str + 0`.
 `#options` uses the `<httpd>` OPTIONS format, e.g.
 `(("bind" "0.0.0.0") ("workers" 2) ("timeout" 30))`.
 
+## Security
+
+- All output is escaped with `<htmlescape>` (text and attribute values).  Only
+  `<webui_html>` (raw HTML) and `<webui_link #href #label>` (URL) are not
+  escaped; pass only trusted values to them.
+- The session cookie is `SameSite=Lax`, so cross-site POSTs do not carry it
+  (there is no CSRF token).  `GET /` never changes state.
+- Responses send `X-Content-Type-Options: nosniff`; the HTML page also sends
+  `X-Frame-Options: SAMEORIGIN`.  No CSP is sent so that apps may use inline
+  attributes in `webui_html`.
+- Values are validated on the server: integers are 1..18 digit strings, a
+  select value not in the options falls back to the default, and a slider
+  value is clamped to min..max.
+- Malformed form fields (invalid percent escapes such as `%00`, or a field
+  with more than 64 `=` parts) are skipped; the remaining fields still apply.
+
+## Form value decoding
+
+`+` in `application/x-www-form-urlencoded` is converted to a space before
+`<urldecode>`.  Ordinary values (no leading/trailing/repeated `+`) are
+restored exactly.  Only a value longer than 4096 characters that has leading,
+trailing or consecutive `+` has runs of spaces collapsed to one space (a
+per-character scan of a huge value would block the worker).  Values without
+`+` are passed through unchanged.
+
 ## Limitations
 
 - Connections are handled one at a time per worker process; concurrency is
   limited by `workers`.
 - Session state lives in the worker process memory (lost on restart, never
-  swept); there is no authentication.  `wx_sid` comes from `<random>` and is
-  guessable, so put a reverse proxy / auth in front when exposing the server.
+  swept); there is no authentication.  `wx_sid` comes from `<random>`, is
+  guessable and has no `Secure` flag.  When exposing the server, terminate TLS
+  and authenticate in a reverse proxy and restrict the listen address with the
+  `bind` option.
 - `<webui_html>` and `<webui_link #href #label>` do not escape; never pass user
   input to them.
 - The `<http>` client returns only after the full response is read, so LLM
@@ -121,4 +148,5 @@ returned by `webui_number` / `webui_slider`, or convert with `#val = #str + 0`.
 
 ## Tests
 
-`test.d/webui_test.py` is the integration test (run by `make` in `test.d`).
+`test.d/webui_test.py` is the integration test (66 checks; run by `make` in
+`test.d`).

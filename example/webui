@@ -177,9 +177,11 @@
     <webui_field #key #label #ctl #html>
     <webui_emit #html>;
 
-/* is S an integer string (optional leading '-', one or more digits)?
+/* is S an integer string (optional leading '-', 1..18 digits)?
    <let> raises "not a number" (which aborts an httpd handler) on a bad
-   string, so the string is checked before any arithmetic. */
+   string, so the string is checked before any arithmetic.  The length
+   cap keeps a huge digit string from recursing once per digit (which
+   would block the worker) and keeps the value inside a 64-bit integer. */
 <webui_digit #c>
     ( <is #c '0'> | <is #c '1'> | <is #c '2'> | <is #c '3'> | <is #c '4'>
     | <is #c '5'> | <is #c '6'> | <is #c '7'> | <is #c '8'> | <is #c '9'> );
@@ -196,6 +198,7 @@
 <webui_isnum #s>
     ::sys <strlen #len #s>
     <compare #len > 0>
+    <compare #len <= 18>
     <webui_isnum_l #s 0 #len>;
 
 /* string (session value) to integer; empty or non-numeric -> DEFAULT */
@@ -251,9 +254,19 @@
     ( <is #v #sel> <is #sattr ' selected'> | <is #sattr ""> )
     ::sys <concat #html ('<option value="' #ev '"' #sattr '>' #el '</option>')>;
 
+/* does OPTIONS contain a value equal to SEL (as a string)? */
+<webui_hasval #sel (#o : #rest)>
+    ( <webui_optval #o #v>
+      <webui_tostr #v #vs>
+      <is #vs #sel>
+    | <webui_hasval #sel #rest> );
+
 <webui_select #key #label #options #default #val>
     <webui_cur #sid>
-    <webui_getvar #sid #key #default #val>
+    <webui_getvar #sid #key #default #sval>
+    <webui_tostr #sval #ss>
+    ( <webui_hasval #ss #options> <is #val #sval>
+    | <is #val #default> )
     <webui_tostr #val #selstr>
     <foreach #opts (#o #options) <webui_opt #oh #o #selstr>>
     ::sys <concat #opthtml #opts>
@@ -262,10 +275,22 @@
     <webui_field #key #label #ctl #html>
     <webui_emit #html>;
 
+/* value of a slider: integer, clamped to MIN..MAX */
+<webui_clamp #v #min #max #out>
+    <compare #v < #min>
+    <is #out #min>;
+<webui_clamp #v #min #max #out>
+    <compare #v > #max>
+    <is #out #max>;
+<webui_clamp #v #min #max #v>
+    <compare #v >= #min>
+    <compare #v <= #max>;
+
 <webui_slider #key #label #min #max #default #val>
     <webui_cur #sid>
     <webui_getvar #sid #key #default #sval>
-    <webui_tonum #sval #default #val>
+    <webui_tonum #sval #default #v0>
+    <webui_clamp #v0 #min #max #val>
     <webui_esc #val #ev>
     <webui_esc #key #ek>
     ::sys <concat #ctl (
@@ -315,18 +340,85 @@
 
 /* browser form encoding: '+' means a space (do this before <urldecode>
    so that an encoded %2B still decodes to a literal plus).  gsub/regex
-   are not available on Windows, so the string is scanned by position. */
+   are not available on Windows.  Per-character loops in the interpreter
+   are slow (tens of microseconds per turn), so:
+   - a value without '+' is returned unchanged (checked with one <split>)
+   - isolated interior '+' (the normal case) is decoded by joining the
+     <split> parts with single spaces
+   - anything else is scanned per character in chunks of <= 64 up to
+     4096 characters; longer values collapse runs of '+' to one space
+     (a per-character scan of a very large value would block the worker) */
 <webui_fixch #ch #in #pos>
     ::sys <substr #c #in #pos 1>
     ( <is #c '+'> <is #ch ' '>
     | <is #ch #c> );
 
+<webui_notplus #c>
+    <noteq #c '+'>;
+
 <webui_fixplus #in #out>
     ::sys <strlen #len #in>
     ( <is #len 0> <is #out "">
-    | <#last = #len - 1>
-      <for #chars (#i 0 #last) <webui_fixch #ch #in #i>>
-      ::sys <concat #out #chars> );
+    | ::sys <split #parts #in '+'>
+      ( <is #parts (#in)>
+        <is #out #in>
+      | <is #parts ()>
+        ::sys <strrepeat #out ' ' #len>
+      | <webui_fixjoin #in #len #parts #out> ) );
+
+<webui_fixjoin #in #len #parts #out>
+    <foreach #pieces (#p #parts) ::sys <concat #pc (#p ' ')>>
+    ::sys <concat #joined #pieces>
+    ::sys <strlen #jlen #joined>
+    <#need = #jlen - 1>
+    (
+      <is #need #len>
+      ::sys <substr #first #in 0 1>
+      ::sys <substr #lastc #in #need 1>
+      <webui_notplus #first>
+      <webui_notplus #lastc>
+      ::sys <leftstr #out #joined #need>
+    | <compare #len <= 4096>
+      <webui_fixrec #in #len #out>
+    | <webui_fixapprox #in #len #joined #jlen #out>
+    );
+
+/* fallback for a large value with leading/trailing/consecutive '+' */
+<webui_fixapprox #in #len #joined #jlen #out>
+    <#need = #jlen - 1>
+    ::sys <leftstr #base #joined #need>
+    ::sys <substr #first #in 0 1>
+    ::sys <substr #lastc #in #need 1>
+    ( <is #first '+'>
+      ::sys <concat #b1 (' ' #base)>
+    | <is #b1 #base> )
+    ( <is #lastc '+'>
+      ::sys <concat #out (#b1 ' ')>
+    | <is #out #b1> );
+
+<webui_fixrec #s #len #out>
+    <compare #len > 64>
+    <#half = #len / 2>
+    <#rest = #len - #half>
+    ::sys <leftstr #a #s #half>
+    ::sys <rightstr #b #s #rest>
+    <webui_fixrec #a #half #ao>
+    <webui_fixrec #b #rest #bo>
+    ::sys <concat #out (#ao #bo)>;
+
+<webui_fixrec #s #len #out>
+    <compare #len <= 64>
+    <webui_fixsmall #s #len #out>;
+
+<webui_fixsmall #s #len #out>
+    <compare #len > 0>
+    <#last = #len - 1>
+    <for #chars (#i 0 #last) <webui_fixch #ch #s #i>>
+    ::sys <concat #out #chars>;
+
+<webui_fixsmall #s #len #out>
+    <compare #len <= 0>
+    <is #out "">;
 
 /* join list elements with a separator string (used to rebuild values
    that contain '=' after splitting on '=') */
@@ -340,23 +432,28 @@
     <webui_fixplus #f #f2>
     ::sys <split #kv #f2 "=">
     <is #kv (#k : #rest)>
+    ::sys <length #n #rest>
+    <compare #n <= 64>
     <webui_join #rest "=" #v>
     ::sys <urldecode #key #k>
     ::sys <urldecode #val #v>
     <is #pair (#key #val)>;
 
 /* apply one decoded form field: the button field records the click,
-   every other field updates the session value named by its key */
+   every other field updates the session value named by its key.
+   Malformed fields (bad percent escapes, too many '=' parts) are
+   skipped so that the remaining fields of the POST are still applied. */
 <webui_apply_field #sid #f>
-    <webui_parse_field #pair #f>
-    <is #pair (#key #val)>
-    (
-      <is #key '_webui_btn'>
-      ( <retractpred <webui_evt #sid #old>> | <true> )
-      <assertz <webui_evt #sid #val>>
-    |
-      <webui_setvar #sid #key #val>
-    );
+    ( <webui_parse_field #pair #f>
+      <is #pair (#key #val)>
+      (
+        <is #key '_webui_btn'>
+        ( <retractpred <webui_evt #sid #old>> | <true> )
+        <assertz <webui_evt #sid #val>>
+      |
+        <webui_setvar #sid #key #val>
+      )
+    | <true> );
 
 /* ------------------------------------------------------------------ */
 /* request handling                                                   */
@@ -426,15 +523,18 @@
       <webui_wrap #title #html #page>
       ( <is #new 1>
         <webui_cookie_header #sid #sc>
-        <is #res (200 ("Content-Type: text/html; charset=utf-8" "Cache-Control: no-store" #sc) #page)>
+        <is #res (200 ("Content-Type: text/html; charset=utf-8" "Cache-Control: no-store"
+                       "X-Content-Type-Options: nosniff" "X-Frame-Options: SAMEORIGIN" #sc) #page)>
       | <is #new 0>
-        <is #res (200 ("Content-Type: text/html; charset=utf-8" "Cache-Control: no-store") #page)>
+        <is #res (200 ("Content-Type: text/html; charset=utf-8" "Cache-Control: no-store"
+                       "X-Content-Type-Options: nosniff" "X-Frame-Options: SAMEORIGIN") #page)>
       )
     |
       <is #ok 0>
       <webui_abort #sid>
       <warn "webui: <webui_app> failed or was not defined">
-      <is #res (500 ("Content-Type: text/plain; charset=utf-8" "Cache-Control: no-store")
+      <is #res (500 ("Content-Type: text/plain; charset=utf-8" "Cache-Control: no-store"
+                     "X-Content-Type-Options: nosniff")
                     "webui: <webui_app> failed (define it before the <webui_serve> query)")>
     );
 
@@ -447,7 +547,7 @@
       <foreach (#f #fields) <webui_apply_field #sid #f>>
       <is #res (303 ("Location: /" "Cache-Control: no-store") "")>
     |
-      <is #res (400 ("Content-Type: text/plain; charset=utf-8")
+      <is #res (400 ("Content-Type: text/plain; charset=utf-8" "X-Content-Type-Options: nosniff")
                     "webui: missing session cookie")>
     );
 
@@ -463,16 +563,18 @@
     |
       <is #method "GET"> <is #path "/webui.css">
       <webui_css #css>
-      <is #res (200 ("Content-Type: text/css; charset=utf-8" "Cache-Control: max-age=3600") #css)>
+      <is #res (200 ("Content-Type: text/css; charset=utf-8" "Cache-Control: max-age=3600"
+                     "X-Content-Type-Options: nosniff") #css)>
     |
       <is #method "GET"> <is #path "/webui.js">
       <webui_js #js>
-      <is #res (200 ("Content-Type: application/javascript; charset=utf-8" "Cache-Control: max-age=3600") #js)>
+      <is #res (200 ("Content-Type: application/javascript; charset=utf-8" "Cache-Control: max-age=3600"
+                     "X-Content-Type-Options: nosniff") #js)>
     |
       <is #method "GET"> <is #path "/favicon.ico">
       <is #res (204 ("Cache-Control: max-age=3600") "")>
     |
-      <is #res (404 ("Content-Type: text/plain; charset=utf-8") "Not Found")>
+      <is #res (404 ("Content-Type: text/plain; charset=utf-8" "X-Content-Type-Options: nosniff") "Not Found")>
     );
 
 /* ------------------------------------------------------------------ */

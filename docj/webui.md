@@ -75,10 +75,10 @@ $ DLIBPATH=example ./descartes example/webui-demo
 | `<webui_code #text>` | 等幅コード表示 |
 | `<webui_input #key #label #default #val>` | テキスト入力。`#val` は現在値（文字列） |
 | `<webui_textarea #key #label #default #val>` | 複数行入力 |
-| `<webui_number #key #label #default #val>` | 整数入力。`#val` は整数（不正値・空は `#default`） |
+| `<webui_number #key #label #default #val>` | 整数入力。`#val` は整数（不正値・空・19 桁以上は `#default`） |
 | `<webui_checkbox #key #label #default #val>` | チェックボックス。`#val` は 1/0 |
-| `<webui_select #key #label #options #default #val>` | 選択。`#options` は値のリスト、または `(値 表示名)` のリスト |
-| `<webui_slider #key #label #min #max #default #val>` | スライダー。`#val` は整数 |
+| `<webui_select #key #label #options #default #val>` | 選択。`#options` は値のリスト、または `(値 表示名)` のリスト。選択肢にない送信値は `#default` に戻す |
+| `<webui_slider #key #label #min #max #default #val>` | スライダー。`#val` は min〜max に丸めた整数 |
 | `<webui_button #key #label #clicked>` | 送信ボタン。そのボタンで起きた再実行のとき `#clicked` が 1、それ以外 0 |
 | `<webui_table #header #rows>` | 表。`#header` は見出しのリスト（`()` でなし）、`#rows` は行のリスト |
 
@@ -106,16 +106,42 @@ $ DLIBPATH=example ./descartes example/webui-demo
 `#options` は `<httpd>` の OPTIONS と同じ形式です（例:
 `(("bind" "0.0.0.0") ("workers" 2) ("timeout" 30))`）。
 
+## セキュリティ
+
+- 出力はすべて `<htmlescape>` で属性値・テキストをエスケープします。生 HTML を
+  出す `<webui_html>` と、URL をそのまま埋め込む `<webui_link>` だけは
+  エスケープしないので、信頼できる値だけを渡してください。
+- フォーム送信は `SameSite=Lax` の Cookie を使うため、クロスサイトからの
+  POST には Cookie が付きません（CSRF トークンはありません）。`GET /` は
+  状態を変更しません。
+- レスポンスには `X-Content-Type-Options: nosniff`、HTML ページには
+  `X-Frame-Options: SAMEORIGIN` を付けます。CSP は付けません
+  （`webui_html` でアプリがインライン要素を書けるようにするため）。
+- 数値・選択・スライダーの値はサーバ側で検証します: 整数は 18 桁までの
+  数字列のみ、選択肢にない select 値は default、スライダーは min〜max に
+  丸めます。
+- 不正なフォームフィールド（%00 などの不正なパーセント列、`=` が 64 個を
+  超えるフィールド）はスキップし、残りのフィールドは適用します。
+
+## フォーム値のデコード
+
+`application/x-www-form-urlencoded` の `+` を空白に直してから
+`<urldecode>` します。通常の値（`+` が先頭・末尾でなく連続もしない）は
+正確に復元します。4096 文字を超える値で先頭/末尾/連続の `+` がある場合だけ、
+連続する空白を 1 つに畳みます（巨大な値を 1 文字ずつ走査すると
+ワーカーを塞ぐため）。`+` を含まない値はそのまま通します。
+
 ## 制限
 
-- ハンドラは `workers` 個のプロセスで順番に処理されます。WS のように
-  長時間接続を占有する機能はないので、同時接続数はワーカー数に比例します。
+- ハンドラは `workers` 個のプロセスで順番に処理されます。同時接続数は
+  ワーカー数に比例します。
 - セッション変数はワーカープロセス内のメモリにだけ存在し、再起動で消えます。
   古いセッションの掃除もありません。ログインや認証はありません。
-  Cookie の `wx_sid` は `<random>` で作る推測可能な値なので、公開するときは
-  リバースプロキシや認証を前段に置いてください。
-- `<webui_html>` と `webui_link #href` はエスケープしません。ユーザー入力を
-  そのまま渡さないでください。
+  Cookie の `wx_sid` は `<random>` で作る推測可能な値で、`Secure` 属性は
+  付きません。公開するときは TLS 終端と認証をリバースプロキシ側に置き、
+  待受けは `bind` オプションで絞ってください。
+- `<webui_html>` と `<webui_link #href #label>` はエスケープしません。
+  ユーザー入力をそのまま渡さないでください。
 - 上流 HTTP を呼ぶ `<http>` は応答を最後まで読んでから返るため、LLM の
   トークン逐次配信はできません。逐次表示したい場合は `sleep` で区切って
   `<httpstreamsend>` を使う自前の SSE を併用してください。
@@ -124,4 +150,4 @@ $ DLIBPATH=example ./descartes example/webui-demo
 
 ## テスト
 
-`test.d/webui_test.py` が統合テストです（`test.d` で `make` すると実行）。
+`test.d/webui_test.py` が統合テストです（66 チェック。`test.d` で `make` すると実行）。
