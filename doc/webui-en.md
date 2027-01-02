@@ -118,6 +118,11 @@ returned by `webui_number` / `webui_slider`, or convert with `#val = #str + 0`.
   value is clamped to min..max.
 - Malformed form fields (invalid percent escapes such as `%00`, or a field
   with more than 64 `=` parts) are skipped; the remaining fields still apply.
+- `wx_sid` must be a 1..32 digit string; any other cookie value is ignored
+  (GET starts a new session, POST returns 400).
+- To bound the worker time, a POST body over 128KB (131072 bytes) or a form
+  with more than 256 fields has all its fields ignored (it still redirects
+  to `/`).
 
 ## Form value decoding
 
@@ -146,5 +151,5 @@ per-character scan of a huge value would block the worker).  Values without
 
 ## Tests
 
-`test.d/webui_test.py` is the integration test (66 checks; run by `make` in
+`test.d/webui_test.py` is the integration test (72 checks; run by `make` in
 `test.d`).

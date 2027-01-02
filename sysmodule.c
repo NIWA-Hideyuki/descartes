@@ -8082,16 +8082,20 @@ int GetlineEval()
 }
 
 
-static int CheckDelimiterOne(char* str, int i, char* delm, int j)
+/* check whether str[i..] starts with the delimiter starting at delm[j].
+   slen/dlen are the string lengths: strlen(str) inside this per-character
+   helper made <split> quadratic in the input length (a 1MB value took
+   seconds), so the lengths are passed in instead. */
+static int CheckDelimiterOne(char* str, int slen, int i, char* delm, int dlen, int j)
 {
 	int k, ns, nd;
 
 	ns = CharLen(str[i]);
 	nd = CharLen(delm[j]);
-	if (i+ns > strlen(str)) {
+	if (i+ns > slen) {
 		return 0;
 	}
-	if (j+nd > strlen(delm)) {
+	if (j+nd > dlen) {
 		return 0;
 	}
 	
@@ -8107,17 +8111,17 @@ static int CheckDelimiterOne(char* str, int i, char* delm, int j)
 	}				
 }
 
-static int CheckDelimiter(char* str, int i, char* delm)
+static int CheckDelimiter(char* str, int slen, int i, char* delm, int dlen)
 {
 	int j, nd;
 
-	for (j = 0; j < strlen(delm); j += nd) {
+	for (j = 0; j < dlen; j += nd) {
 		nd = CharLen(delm[j]);
-		if (j+nd > strlen(delm)) {
+		if (j+nd > dlen) {
 			return 0;
 		}
 
-		if (CheckDelimiterOne(str, i, delm, j)) {
+		if (CheckDelimiterOne(str, slen, i, delm, dlen, j)) {
 			return 1;
 		}
 	}
@@ -8177,14 +8181,16 @@ int Split(Context* cx, Node* goalscar, List* module)
 	// skip space
 	std::string tmpstr = "";
 	int i, j, ns;
+	int slen = (int)str.length();
+	int dlen = (int)Delimiters.length();
 	Node* arg = Nil;
-	for (i=0; i < str.length(); i += ns) {
+	for (i=0; i < slen; i += ns) {
 		ns = CharLen(str[i]);
-		if (i+ns > str.length()) {
+		if (i+ns > slen) {
 			break;
 		}
-		if (!CheckDelimiter((char*)str.c_str(), i, 
-				(char*)Delimiters.c_str())) {
+		if (!CheckDelimiter((char*)str.c_str(), slen, i,
+				(char*)Delimiters.c_str(), dlen)) {
 			break;
 		}
 	}
@@ -8195,13 +8201,13 @@ int Split(Context* cx, Node* goalscar, List* module)
 	//  quadratic in the number of tokens, which matters for large
 	//  form bodies)
 	Node* tail = Nil;
-	for (; i < str.length(); i += ns) {
+	for (; i < slen; i += ns) {
 		ns = CharLen(str[i]);
-		if (i+ns > str.length()) {
+		if (i+ns > slen) {
 			break;
 		}
-		if (CheckDelimiter((char*)str.c_str(), i, 
-					(char*)Delimiters.c_str())) {
+		if (CheckDelimiter((char*)str.c_str(), slen, i,
+					(char*)Delimiters.c_str(), dlen)) {
 			if (tmpstr != "") {
 				Node* item = MkList(mka((char*)tmpstr.c_str()));
 				if (arg == Nil) {

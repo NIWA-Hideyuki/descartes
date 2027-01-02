@@ -873,7 +873,9 @@ const char* libwebui = R"DESCARTES_WEBUI(
 /* apply one decoded form field: the button field records the click,
    every other field updates the session value named by its key.
    Malformed fields (bad percent escapes, too many '=' parts) are
-   skipped so that the remaining fields of the POST are still applied. */
+   skipped so that the remaining fields of the POST are still applied.
+   To bound the worker time, a body longer than 128 KiB and a form with
+   more than 256 fields are ignored (the POST still redirects to /). */
 <webui_apply_field #sid #f>
     ( <webui_parse_field #pair #f>
       <is #pair (#key #val)>
@@ -890,12 +892,29 @@ const char* libwebui = R"DESCARTES_WEBUI(
 /* request handling                                                   */
 /* ------------------------------------------------------------------ */
 
+/* a session id is a 1..32 digit string (created by <random>); anything
+   else in the cookie is ignored so that the session key stays small */
+<webui_sid_l #s #i #len>
+    <compare #i < #len>
+    ::sys <substr #c #s #i 1>
+    <webui_digit #c>
+    <#j = #i + 1>
+    <webui_sid_l #s #j #len>;
+<webui_sid_l #s #e #e>;
+
+<webui_sid_ok #s>
+    ::sys <strlen #len #s>
+    <compare #len > 0>
+    <compare #len <= 32>
+    <webui_sid_l #s 0 #len>;
+
 <webui_hdr_sid #hdrs #sid>
     ::sys <findlist #pair 'cookie' #hdrs>
     ::sys <cadr #cv #pair>
     ::sys <cookieparse #cs #cv>
     ::sys <findlist #sp 'wx_sid' #cs>
-    ::sys <cadr #sid #sp>;
+    ::sys <cadr #sid #sp>
+    <webui_sid_ok #sid>;
 
 <webui_begin #sid>
     ( <retractpred <webui_cur #c>> | <true> )
@@ -974,8 +993,16 @@ const char* libwebui = R"DESCARTES_WEBUI(
     ::sys <jsonpath #body #req ("body")>
     (
       <webui_hdr_sid #hdrs #sid>
-      ::sys <split #fields #body "&">
-      <foreach (#f #fields) <webui_apply_field #sid #f>>
+      ::sys <strlen #blen #body>
+      (
+        <compare #blen <= 131072>
+        ::sys <split #fields #body "&">
+        ::sys <length #nf #fields>
+        (
+          <compare #nf <= 256>
+          <foreach (#f #fields) <webui_apply_field #sid #f>>
+        | <true> )
+      | <true> )
       <is #res (303 ("Location: /" "Cache-Control: no-store") "")>
     |
       <is #res (400 ("Content-Type: text/plain; charset=utf-8" "X-Content-Type-Options: nosniff")

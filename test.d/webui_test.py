@@ -448,6 +448,48 @@ def main():
             check("20000-digit number is handled quickly",
                   st == 303 and st2 == 200 and "num=5 " in text
                   and elapsed < 5.0, (st, round(elapsed, 2)))
+
+            # --- form body / field count limits (bound the worker time)
+            c.post("name=keep")
+            t0 = time.time()
+            st, _, _ = c.post("name=changed&pad=" + "z" * 140000)
+            elapsed = time.time() - t0
+            st2, _, text = show_count(c)
+            check("POST body over 128KB is ignored quickly",
+                  st == 303 and st2 == 200 and "name=keep end" in text
+                  and elapsed < 5.0, (st, round(elapsed, 2)))
+            many = "name=changed&" + "".join("k%d=1&" % i for i in range(257))
+            t0 = time.time()
+            st, _, _ = c.post(many)
+            elapsed = time.time() - t0
+            st2, _, text = show_count(c)
+            check("form with over 256 fields is ignored quickly",
+                  st == 303 and st2 == 200 and "name=keep end" in text
+                  and elapsed < 5.0, (st, round(elapsed, 2)))
+            ok256 = "".join("k%d=1&" % i for i in range(255)) + "name=ok256"
+            st, _, _ = c.post(ok256)
+            st2, _, text = show_count(c)
+            check("256 fields are applied",
+                  st == 303 and st2 == 200 and "name=ok256 end" in text,
+                  text[:400])
+            bigv = "ab+cd " * 20000          # 120KB with spaces, under limit
+            t0 = time.time()
+            st, _, _ = c.post("note=" + bigv)
+            elapsed = time.time() - t0
+            st2, _, text = show_count(c)
+            check("120KB value with spaces decodes quickly",
+                  st == 303 and st2 == 200 and "ab cd ab cd" in text
+                  and elapsed < 5.0, (st, round(elapsed, 2)))
+
+            # --- session id must be a short digit string
+            st, _, _ = http(port, "POST", "/event", cookie="notdigits",
+                            body="name=x")
+            check("non-numeric session cookie rejected on POST", st == 400, st)
+            longsid = "9" * 40
+            st, hdr, _ = http(port, "GET", "/", cookie=longsid)
+            sc = (hdr.get("set-cookie") or [""])[0]
+            check("over-long session cookie gets a new session",
+                  st == 200 and "wx_sid=" in sc and longsid not in sc, sc[:80])
         finally:
             stop(srv)
 
