@@ -2172,6 +2172,7 @@ int DoLoop(Context* cx, Node* goalscar, List* module)
 	int	r;
 
 	Node* val = Nil;
+	Node* valtail = Nil;
 	Node* gl = goalscar->Cdr();
 	Node* nresult = gl->Car()->Val();
 
@@ -2204,7 +2205,13 @@ int DoLoop(Context* cx, Node* goalscar, List* module)
 			inp = ftell(cx2->ioin);
 			if (nresult->kind() == UNDEF) {
 				Node* res = gl->Car()->Cdr()->Car()->Val();
-				val = Append(val, MkList(res));
+				Node* item = MkList(res);
+				if (val == Nil) {
+					val = item;
+				} else {
+					((List*)valtail)->SetCdr(item);
+				}
+				valtail = item;
 			}		
 		}
 
@@ -2421,6 +2428,7 @@ int DoFor(Context* cx, Node* goalscar, List* module)
 	}
 	
 	Node* val = Nil;
+	Node* valtail = Nil;
 
 	Node* env = Nil->Cons(Nil);
 	Context *cx2;
@@ -2456,7 +2464,13 @@ int DoFor(Context* cx, Node* goalscar, List* module)
 				res = gl->Car()->Cdr()->Car()->Val();
 			}
 			
-			val = Append(val, MkList(res));
+			Node* item = MkList(res);
+			if (val == Nil) {
+				val = item;
+			} else {
+				((List*)valtail)->SetCdr(item);
+			}
+			valtail = item;
 		}
 
 		cxpop(cx2);
@@ -2556,6 +2570,7 @@ int DoForeach(Context* cx, Node* goalscar, List* module)
 	}
 
 	Node* val = Nil;
+	Node* valtail = Nil;
 
 	for ( ; nlist->kind() != ATOM; nlist=nlist->Cdr()) {
 		Context *cx2 = new Context(module, cx->modulename);
@@ -2591,7 +2606,13 @@ int DoForeach(Context* cx, Node* goalscar, List* module)
 				res = gl->Car()->Cdr()->Car()->Val();
 			}
 			
-			val = Append(val, MkList(res));
+			Node* item = MkList(res);
+			if (val == Nil) {
+				val = item;
+			} else {
+				((List*)valtail)->SetCdr(item);
+			}
+			valtail = item;
 		}
 		
 		cx2->Clear();

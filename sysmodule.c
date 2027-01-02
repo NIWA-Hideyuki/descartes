@@ -8190,6 +8190,11 @@ int Split(Context* cx, Node* goalscar, List* module)
 	}
 
 	// appended terms
+	// (the result list is built with a tail pointer and the token
+	//  string is appended in place: Append() per token would be
+	//  quadratic in the number of tokens, which matters for large
+	//  form bodies)
+	Node* tail = Nil;
 	for (; i < str.length(); i += ns) {
 		ns = CharLen(str[i]);
 		if (i+ns > str.length()) {
@@ -8198,17 +8203,29 @@ int Split(Context* cx, Node* goalscar, List* module)
 		if (CheckDelimiter((char*)str.c_str(), i, 
 					(char*)Delimiters.c_str())) {
 			if (tmpstr != "") {
-				arg = Append(arg, MkList(mka((char*)tmpstr.c_str())));
+				Node* item = MkList(mka((char*)tmpstr.c_str()));
+				if (arg == Nil) {
+					arg = item;
+				} else {
+					((List*)tail)->SetCdr(item);
+				}
+				tail = item;
 				tmpstr = "";
 			}
 		} else {
 			for (j = 0; j < ns; j++) {
-				tmpstr = tmpstr + str[i+j];
+				tmpstr += str[i+j];
 			}
 		}
 	}
 	if (tmpstr != "") {
-		arg = Append(arg, MkList(mka((char*)tmpstr.c_str())));
+		Node* item = MkList(mka((char*)tmpstr.c_str()));
+		if (arg == Nil) {
+			arg = item;
+		} else {
+			((List*)tail)->SetCdr(item);
+		}
+		tail = item;
 	}
 
 	Node* env = Nil->Cons(Nil);
@@ -8531,24 +8548,27 @@ int Concat(Context* cx, Node* goalscar, List* module)
 	std::string sl="";
 	Node*	n;
 	for (n = nlist; n->kind() != ATOM; n=n->Cdr()) {
-		n=n->Val();
-		if (n->Car()->kind() == ATOM) {
-			if (!((Atom*)(n->Car()))->toString(sl)) {
+		// evaluate the element only: n->Val() on the whole remaining
+		// list made <concat> quadratic in the list length
+		Node* el = n->Car()->Val();
+		if (el->kind() == ATOM) {
+			if (!((Atom*)el)->toString(sl)) {
 				syserr("usage : <concat VAR STRING-LIST>\n");
 				return 0;
 			}
-			s = s+sl;
-		} else if (n->Car()->kind() == LIST) {
+			s += sl;
+		} else if (el->kind() == LIST) {
 			Node* n2;
-			for (n2 = n->Car(); n2->kind() != ATOM; n2=n2->Cdr()) {
-				if (n2->Car()->kind() != ATOM) {
+			for (n2 = el; n2->kind() != ATOM; n2=n2->Cdr()) {
+				Node* el2 = n2->Car()->Val();
+				if (el2->kind() != ATOM) {
 					return 0;
 				}
-				if (!((Atom*)(n2->Car()))->toString(sl)) {
+				if (!((Atom*)el2)->toString(sl)) {
 					syserr("usage : <concat VAR STRING-LIST>\n");
 					return 0;
 				}
-				s = s+sl;
+				s += sl;
 			}			
 		} else {
 			syserr("usage : <concat VAR STRING-LIST>\n");
