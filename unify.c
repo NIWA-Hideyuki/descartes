@@ -46,6 +46,7 @@
 #include "token.h"
 #include "ncurlib.h"
 #include "compiler.h"
+#include "lib_include.h"
 
 /* base module list (initialized in main after static constructors) */
 List *Module = NULL;
@@ -383,6 +384,22 @@ int Unify(Node* goals)
 int Unify(Context*& cx, Node* goals)
 {
 	return Unify(cx, goals, Module);
+}
+
+/* Is this goal a webui_* predicate?  Used to lazy-load the built-in webui
+   library (libwebui) into the main module on first use. */
+static int GoalIsWebui(Node* goalscar)
+{
+    if (goalscar == NULL) {
+	return 0;
+    }
+    Node* nm = goalscar->Car();
+    if (nm == NULL || nm->kind() != ATOM) {
+	return 0;
+    }
+    std::string s;
+    ((Atom*)nm)->toString(s);
+    return (s.size() >= 6) && (s.compare(0, 6, "webui_") == 0);
 }
 
 /* main processing to carry out Unify. */
@@ -724,6 +741,13 @@ CALLUNIFY:
 	}
 
 	if (md->kind() != LIST) {
+
+	    /* built-in webui prelude: load it on the first webui_* goal
+	       and retry the lookup */
+	    if (GoalIsWebui(goalscar) && LoadWebuiPrelude(cx)) {
+		md = module->Car();
+		continue;
+	    }
 
 	    if (TraceFlag && (undeclareflag == 0)) {
 	    	PrintNode("Undeclared predicate : ", goalscar);

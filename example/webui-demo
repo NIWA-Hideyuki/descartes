@@ -1,15 +1,14 @@
 /*
- * Streamlit-like demo built on the webui library (example/webui).
+ * Streamlit-like demo built on the built-in webui library.
  *
- *   $ DLIBPATH=example ./descartes example/webui-demo
+ *   $ ./descartes example/webui-demo
  *   open http://127.0.0.1:8080/   (Ctrl-C to stop)
  *
  * <webui_app> is called on every request; the widget predicates emit
  * HTML and return their current values.  Session state is kept in the
  * descartes database (assert/retract) and keyed by the wx_sid cookie.
+ * The webui_* predicates are built into descartes (no load needed).
  */
-
-? <load webui>;
 
 <webui_app>
     <webui_title "descartes webui demo">

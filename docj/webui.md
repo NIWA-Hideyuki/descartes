@@ -3,13 +3,12 @@
 Streamlit のような「操作するたびに画面全体を再実行して描き直す」Web UI を
 デカルト言語で書くための小さいライブラリです。HTTP サーバは `::sys <httpd>`
 をそのまま使い、ウィジェット、セッション状態、フォーム処理を述語で提供します。
-C の変更は不要で、`example/webui` を `<load>` して使います。
+webui は descartes 本体に組み込まれています。`webui_*` 述語は最初に使われた
+ときにメインのプログラムモジュールへ自動ロードされます（`<load>` は不要）。
 
 ## 使い方
 
 ```
-? <load webui>;
-
 <webui_app>
     <webui_title "カウンタ">
     <webui_button "inc" "+1" #clicked>
@@ -28,18 +27,16 @@ C の変更は不要で、`example/webui` を `<load>` して使います。
 実行例:
 
 ```
-$ DLIBPATH=example ./descartes example/webui-demo
+$ ./descartes example/webui-demo
 ```
 
 ブラウザで `http://127.0.0.1:8080/` を開きます。Ctrl-C で終了します。
 
 注意:
 
-- ライブラリは `<include>` ではなく `<load>` で読み込みます。ライブラリの
-  ハンドラがアプリの `<webui_app>` を呼び出すため、同じモジュールに
-  ロードする必要があります。
 - `<webui_app>` は `<webui_serve>` の問い合わせより前に定義してください。
-- ライブラリは DLIBPATH から探します（`example/list` などと同じ）。
+  ライブラリのハンドラが同じモジュールの `<webui_app>` を呼び出します。
+- `webui_` で始まる述語名はライブラリ用に予約されています。
 
 ## 動作
 

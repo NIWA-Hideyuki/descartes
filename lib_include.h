@@ -24,5 +24,9 @@
 FILE* lib_include(const char* s, char* &fname);
 FILE* savelibtmpfile(const char* s, char* &fname);
 
+class Context;
+/* load the built-in webui library (libwebui) into the main module (once) */
+int LoadWebuiPrelude(Context* cx);
+
 #endif
 

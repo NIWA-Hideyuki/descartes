@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Integration test for the webui library (run from test.d).
 
-Starts descartes programs that <load webui> from ../example (via DLIBPATH)
-and drives them over HTTP like a browser: cookies, form POSTs, redirects.
+The webui library is built into descartes (no <load>); this test starts
+programs that use it and drives them over HTTP like a browser: cookies,
+form POSTs, redirects.
 """
 import os
 import re
@@ -19,7 +20,6 @@ _default_descartes = os.path.join(HERE, "..", "descartes")
 if os.name == "nt" and os.path.exists(_default_descartes + ".exe"):
     _default_descartes += ".exe"
 DESCARTES = os.environ.get("DESCARTES_BIN", _default_descartes)
-LIBDIR = os.path.normpath(os.path.join(HERE, "..", "example"))
 
 failures = 0
 checks = 0
@@ -56,12 +56,10 @@ def wait_port(port, timeout=10):
 
 
 def start(prog):
-    env = dict(os.environ)
-    env["DLIBPATH"] = LIBDIR
     kwargs = {}
     if os.name == "nt":
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-    return subprocess.Popen([DESCARTES, prog], cwd=HERE, env=env,
+    return subprocess.Popen([DESCARTES, prog], cwd=HERE,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             **kwargs)
 
@@ -139,9 +137,7 @@ class Client:
         return self.req("POST", "/event", data)
 
 
-APP = """? <load webui>;
-
-<webui_app>
+APP = """<webui_app>
     <webui_title "Test App">
     <webui_button "inc" "Inc" #inc>
     <webui_button "reset" "Reset" #reset>
@@ -170,14 +166,10 @@ APP = """? <load webui>;
 ? <webui_serve %d>;
 """
 
-NOAPP = """? <load webui>;
-
-? <webui_serve %d>;
+NOAPP = """? <webui_serve %d>;
 """
 
-OPTS = """? <load webui>;
-
-<webui_app>
+OPTS = """<webui_app>
     <webui_title "Opts">
     <webui_text "ok">
     ;

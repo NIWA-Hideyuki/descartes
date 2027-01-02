@@ -3,14 +3,13 @@
 A small Streamlit-like web UI library for the Descartes language.  On every
 interaction the whole app predicate is called again and the page is re-rendered.
 The HTTP server is the existing `::sys <httpd>`; the library adds widgets,
-session state and form handling as Descartes predicates.  No C changes are
-needed; `example/webui` is loaded with `<load>`.
+session state and form handling as Descartes predicates.  webui is built into
+descartes: the `webui_*` predicates are loaded into the main program module
+automatically on first use (no `<load>` needed).
 
 ## Usage
 
 ```
-? <load webui>;
-
 <webui_app>
     <webui_title "Counter">
     <webui_button "inc" "+1" #clicked>
@@ -29,17 +28,16 @@ needed; `example/webui` is loaded with `<load>`.
 Run:
 
 ```
-$ DLIBPATH=example ./descartes example/webui-demo
+$ ./descartes example/webui-demo
 ```
 
 Open `http://127.0.0.1:8080/`.  Ctrl-C stops the server.
 
 Notes:
 
-- Load the library with `<load>`, not `<include>`: the library handler calls the
-  app predicate `<webui_app>`, so both must live in the same module.
-- Define `<webui_app>` before the `<webui_serve>` query.
-- The library is searched on DLIBPATH like `example/list`.
+- Define `<webui_app>` before the `<webui_serve>` query: the library handler
+  calls `<webui_app>` in the same module.
+- Predicate names starting with `webui_` are reserved for the library.
 
 ## How it works
 
