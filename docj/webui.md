@@ -1,0 +1,127 @@
+# webui ライブラリ
+
+Streamlit のような「操作するたびに画面全体を再実行して描き直す」Web UI を
+デカルト言語で書くための小さいライブラリです。HTTP サーバは `::sys <httpd>`
+をそのまま使い、ウィジェット、セッション状態、フォーム処理を述語で提供します。
+C の変更は不要で、`example/webui` を `<load>` して使います。
+
+## 使い方
+
+```
+? <load webui>;
+
+<webui_app>
+    <webui_title "カウンタ">
+    <webui_button "inc" "+1" #clicked>
+    <webui_session_get "count" 0 #count>
+    ( <is #clicked 1>
+      <#next = #count + 1>
+      <webui_session_set "count" #next>
+      <is #shown #next>
+    | <is #shown #count> )
+    <webui_text ("count = " #shown)>
+    ;
+
+? <webui_serve 8080>;
+```
+
+実行例:
+
+```
+$ DLIBPATH=example ./descartes example/webui-demo
+```
+
+ブラウザで `http://127.0.0.1:8080/` を開きます。Ctrl-C で終了します。
+
+注意:
+
+- ライブラリは `<include>` ではなく `<load>` で読み込みます。ライブラリの
+  ハンドラがアプリの `<webui_app>` を呼び出すため、同じモジュールに
+  ロードする必要があります。
+- `<webui_app>` は `<webui_serve>` の問い合わせより前に定義してください。
+- ライブラリは DLIBPATH から探します（`example/list` などと同じ）。
+
+## 動作
+
+- `GET /` ごとに `<webui_app>` を呼びます（再実行モデル）。ウィジェット述語は
+  HTML をその場で出力バッファに追記し、現在値を返します。
+- すべてのウィジェットは 1 つの `<form method="post" action="/event">` に入り、
+  ボタン（`_webui_btn`）または入力欄の変更で `POST /event` します。
+  サーバはフォーム値でセッション変数を更新し、303 で `/` に戻します
+  （POST-Redirect-GET）。これにより再読み込みで再送信されません。
+  ボタンのクリックは 1 回だけ有効で、次の GET の描画後に消費されます。
+- セッションは Cookie `wx_sid`（HttpOnly, SameSite=Lax）で識別し、状態は
+  descartes のデータベース（assert/retract）に保持します。サーバのワーカー
+  プロセス単位なので、`workers` を 2 以上にするとワーカー間で状態は共有
+  されません（既定は workers=1）。
+- 画面は `/webui.css` と `/webui.js` を内蔵で配信します。JS は入力欄の
+  変更時の自動送信（350ms 後に submit）だけを行う小さなものです。JS が
+  なくてもフォーム送信と「Enter」（隠しの既定ボタン）で動作します。
+- 出力はすべて `<htmlescape>` されます。生の HTML を出したいときだけ
+  `<webui_html>` を使ってください。
+- 既定の待受けは `127.0.0.1` です。
+
+## ウィジェット述語
+
+| 述語 | 説明 |
+|------|------|
+| `<webui_title #text>` | 見出し(h1)。ブラウザのページタイトルにもなる（複数回呼ぶと最後が有効） |
+| `<webui_heading #text>` | 見出し(h2) |
+| `<webui_subheading #text>` | 見出し(h3) |
+| `<webui_text #content>` | 段落。`#content` は文字列または `<concat>` 用のリスト |
+| `<webui_html #html>` | 生 HTML（エスケープしない。信頼できる内容のみ） |
+| `<webui_separator>` | 水平線 |
+| `<webui_link #href #label>` | リンク |
+| `<webui_code #text>` | 等幅コード表示 |
+| `<webui_input #key #label #default #val>` | テキスト入力。`#val` は現在値（文字列） |
+| `<webui_textarea #key #label #default #val>` | 複数行入力 |
+| `<webui_number #key #label #default #val>` | 整数入力。`#val` は整数（不正値・空は `#default`） |
+| `<webui_checkbox #key #label #default #val>` | チェックボックス。`#val` は 1/0 |
+| `<webui_select #key #label #options #default #val>` | 選択。`#options` は値のリスト、または `(値 表示名)` のリスト |
+| `<webui_slider #key #label #min #max #default #val>` | スライダー。`#val` は整数 |
+| `<webui_button #key #label #clicked>` | 送信ボタン。そのボタンで起きた再実行のとき `#clicked` が 1、それ以外 0 |
+| `<webui_table #header #rows>` | 表。`#header` は見出しのリスト（`()` でなし）、`#rows` は行のリスト |
+
+入力系ウィジェットは `#key` と同じ名前のセッション変数を読み書きします。
+`#key` は `_webui_btn` 以外の単純な名前（英数字など）にしてください。
+
+## セッション状態
+
+| 述語 | 説明 |
+|------|------|
+| `<webui_session_get #key #default #val>` | セッション変数を取得。未設定なら `#default` |
+| `<webui_session_set #key #val>` | セッション変数を設定 |
+
+ウィジェットの送信値は文字列で保存されます。数値を扱うときは
+`webui_number` / `webui_slider` の返り値を使うか、`#val = #str + 0` のように
+数値へ変換してください。
+
+## 起動
+
+| 述語 | 説明 |
+|------|------|
+| `<webui_serve #port>` | `127.0.0.1:#port` で待受け |
+| `<webui_serve #port #options>` | `#options` を `::sys <httpd>` にそのまま渡す |
+
+`#options` は `<httpd>` の OPTIONS と同じ形式です（例:
+`(("bind" "0.0.0.0") ("workers" 2) ("timeout" 30))`）。
+
+## 制限
+
+- ハンドラは `workers` 個のプロセスで順番に処理されます。WS のように
+  長時間接続を占有する機能はないので、同時接続数はワーカー数に比例します。
+- セッション変数はワーカープロセス内のメモリにだけ存在し、再起動で消えます。
+  古いセッションの掃除もありません。ログインや認証はありません。
+  Cookie の `wx_sid` は `<random>` で作る推測可能な値なので、公開するときは
+  リバースプロキシや認証を前段に置いてください。
+- `<webui_html>` と `webui_link #href` はエスケープしません。ユーザー入力を
+  そのまま渡さないでください。
+- 上流 HTTP を呼ぶ `<http>` は応答を最後まで読んでから返るため、LLM の
+  トークン逐次配信はできません。逐次表示したい場合は `sleep` で区切って
+  `<httpstreamsend>` を使う自前の SSE を併用してください。
+- アップロード（multipart/form-data）とバイナリ応答（NUL を含むデータ）は
+  扱えません。
+
+## テスト
+
+`test.d/webui_test.py` が統合テストです（`test.d` で `make` すると実行）。

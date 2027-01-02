@@ -1,0 +1,74 @@
+/*
+ * Streamlit-like demo built on the webui library (example/webui).
+ *
+ *   $ DLIBPATH=example ./descartes example/webui-demo
+ *   open http://127.0.0.1:8080/   (Ctrl-C to stop)
+ *
+ * <webui_app> is called on every request; the widget predicates emit
+ * HTML and return their current values.  Session state is kept in the
+ * descartes database (assert/retract) and keyed by the wx_sid cookie.
+ */
+
+? <load webui>;
+
+<webui_app>
+    <webui_title "descartes webui demo">
+    <webui_text ("Every interaction re-runs <webui_app>; widget values and "
+                 "session state are kept per browser session (cookie).")>
+
+    <webui_heading "Counter">
+    <webui_button "inc" "+1" #inc>
+    <webui_button "dec" "-1" #dec>
+    <webui_button "reset" "Reset" #reset>
+    <webui_session_get "count" 0 #count>
+    (
+      <is #inc 1>
+      <#shown = #count + 1>
+      <webui_session_set "count" #shown>
+    |
+      <is #dec 1>
+      <#shown = #count - 1>
+      <webui_session_set "count" #shown>
+    |
+      <is #reset 1>
+      <is #shown 0>
+      <webui_session_set "count" 0>
+    |
+      <is #shown #count>
+    )
+    <webui_text ("count = " #shown)>
+
+    <webui_separator>
+    <webui_heading "Inputs">
+    <webui_input "name" "Your name" "world" #name>
+    <webui_select "color" "Favourite colour" ("red" "green" "blue") "green" #color>
+    <webui_slider "size" "Text size (px)" 12 32 16 #size>
+    <webui_checkbox "loud" "Shout greeting" 0 #loud>
+    <webui_textarea "note" "Note" "" #note>
+
+    (
+      <is #loud 1>
+      ::sys <toupper #greet #name>
+    |
+      <is #greet #name>
+    )
+    ::sys <concat #greeting ("Hello, " #greet "!")>
+    <webui_esc #greeting #egreeting>
+    <webui_esc #color #ecolor>
+    ::sys <concat #styled_html (
+        '<p class="webui-text" style="font-size: ' #size 'px;color:' #ecolor '">'
+        #egreeting '</p>')>
+    <webui_html #styled_html>
+
+    <webui_separator>
+    <webui_heading "Session state">
+    <webui_table ("key" "value")
+        (("count" #shown)
+         ("name" #name)
+         ("color" #color)
+         ("size" #size)
+         ("loud" #loud)
+         ("note" #note))>
+    ;
+
+? <webui_serve 8080>;

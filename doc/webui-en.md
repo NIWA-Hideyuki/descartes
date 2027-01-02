@@ -1,0 +1,124 @@
+# webui Library
+
+A small Streamlit-like web UI library for the Descartes language.  On every
+interaction the whole app predicate is called again and the page is re-rendered.
+The HTTP server is the existing `::sys <httpd>`; the library adds widgets,
+session state and form handling as Descartes predicates.  No C changes are
+needed; `example/webui` is loaded with `<load>`.
+
+## Usage
+
+```
+? <load webui>;
+
+<webui_app>
+    <webui_title "Counter">
+    <webui_button "inc" "+1" #clicked>
+    <webui_session_get "count" 0 #count>
+    ( <is #clicked 1>
+      <#next = #count + 1>
+      <webui_session_set "count" #next>
+      <is #shown #next>
+    | <is #shown #count> )
+    <webui_text ("count = " #shown)>
+    ;
+
+? <webui_serve 8080>;
+```
+
+Run:
+
+```
+$ DLIBPATH=example ./descartes example/webui-demo
+```
+
+Open `http://127.0.0.1:8080/`.  Ctrl-C stops the server.
+
+Notes:
+
+- Load the library with `<load>`, not `<include>`: the library handler calls the
+  app predicate `<webui_app>`, so both must live in the same module.
+- Define `<webui_app>` before the `<webui_serve>` query.
+- The library is searched on DLIBPATH like `example/list`.
+
+## How it works
+
+- Every `GET /` calls `<webui_app>`.  Widget predicates append HTML to a
+  per-request output buffer and return their current value.
+- All widgets live in one `<form method="post" action="/event">`.  A button
+  click (field `_webui_btn`) or an input change posts the form; the server
+  stores the form values in the session, then answers 303 to `/`
+  (POST-Redirect-GET).  A button click is valid for one render only and is
+  consumed after that render.
+- The session is identified by the `wx_sid` cookie (HttpOnly, SameSite=Lax) and
+  its state is kept in the Descartes database (assert/retract) inside the worker
+  process.  With `workers` > 1 the state is not shared between workers (the
+  default is workers=1).
+- `/webui.css` and `/webui.js` are served by the library.  The small script
+  only auto-submits the form 350 ms after a change; without JavaScript the form
+  still works with button clicks and Enter (a hidden default submit button is
+  placed first in the form).
+- All output is HTML-escaped; use `<webui_html>` only for trusted raw HTML.
+- The default listen address is `127.0.0.1`.
+
+## Widget predicates
+
+| Predicate | Meaning |
+|-----------|---------|
+| `<webui_title #text>` | h1; also sets the browser page title (last call wins) |
+| `<webui_heading #text>` | h2 |
+| `<webui_subheading #text>` | h3 |
+| `<webui_text #content>` | paragraph; `#content` is a string or a list for `<concat>` |
+| `<webui_html #html>` | raw HTML, not escaped (trusted content only) |
+| `<webui_separator>` | horizontal rule |
+| `<webui_link #href #label>` | link |
+| `<webui_code #text>` | monospace block |
+| `<webui_input #key #label #default #val>` | text input; `#val` is the current string |
+| `<webui_textarea #key #label #default #val>` | multi-line input |
+| `<webui_number #key #label #default #val>` | integer input; `#val` is an integer (invalid/empty -> `#default`) |
+| `<webui_checkbox #key #label #default #val>` | checkbox; `#val` is 1 or 0 |
+| `<webui_select #key #label #options #default #val>` | select; `#options` is a list of values or `(value label)` pairs |
+| `<webui_slider #key #label #min #max #default #val>` | range input; `#val` is an integer |
+| `<webui_button #key #label #clicked>` | submit button; `#clicked` is 1 only on the rerun caused by clicking it |
+| `<webui_table #header #rows>` | table; `#header` is a list of cells or `()`, `#rows` is a list of row lists |
+
+Input widgets read and write the session variable named by `#key`.  Use simple
+names (letters/digits) and do not use `_webui_btn`.
+
+## Session state
+
+| Predicate | Meaning |
+|-----------|---------|
+| `<webui_session_get #key #default #val>` | read a session variable, or `#default` |
+| `<webui_session_set #key #val>` | write a session variable |
+
+Submitted widget values are stored as strings.  For arithmetic use the values
+returned by `webui_number` / `webui_slider`, or convert with `#val = #str + 0`.
+
+## Server entry point
+
+| Predicate | Meaning |
+|-----------|---------|
+| `<webui_serve #port>` | listen on `127.0.0.1:#port` |
+| `<webui_serve #port #options>` | pass `#options` to `::sys <httpd>` |
+
+`#options` uses the `<httpd>` OPTIONS format, e.g.
+`(("bind" "0.0.0.0") ("workers" 2) ("timeout" 30))`.
+
+## Limitations
+
+- Connections are handled one at a time per worker process; concurrency is
+  limited by `workers`.
+- Session state lives in the worker process memory (lost on restart, never
+  swept); there is no authentication.  `wx_sid` comes from `<random>` and is
+  guessable, so put a reverse proxy / auth in front when exposing the server.
+- `<webui_html>` and `<webui_link #href #label>` do not escape; never pass user
+  input to them.
+- The `<http>` client returns only after the full response is read, so LLM
+  token streaming from an upstream API is not possible; emit SSE yourself with
+  `<httpstreamsend>` if needed.
+- No multipart/form-data uploads and no binary (NUL-containing) responses.
+
+## Tests
+
+`test.d/webui_test.py` is the integration test (run by `make` in `test.d`).
